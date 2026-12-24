@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -19,6 +24,7 @@ import (
 	"time"
 
 	"github.com/depthmark/ci-logbook/internal/config"
+	"github.com/depthmark/ci-logbook/internal/token"
 )
 
 const secret = "main-test-secret"
@@ -51,9 +57,15 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// writeSetup writes a secret, a policy and a configuration file, and returns
-// the configuration's path.
+// writeSetup writes a secret, a policy and a configuration file with a
+// github-sts token source, and returns the configuration's path.
 func writeSetup(t *testing.T, policyDoc string) string {
+	t.Helper()
+	return writeSetupWithToken(t, policyDoc, "token:\n  source: sts\n  sts:\n    url: https://sts.example.com\n    identity: capture\n    token_file: /var/run/secrets/tokens/sts\n")
+}
+
+// writeSetupWithToken is writeSetup with the token section given.
+func writeSetupWithToken(t *testing.T, policyDoc, tokenSection string) string {
 	t.Helper()
 	dir := t.TempDir()
 	write := func(name, content string) string {
@@ -65,7 +77,7 @@ func writeSetup(t *testing.T, policyDoc string) string {
 	}
 	secretPath := write("secret", secret+"\n")
 	policyPath := write("policy.yaml", policyDoc)
-	return write("logbook.yaml", "server:\n  host: 127.0.0.1\n  port: 1\nwebhook:\n  secret_file: "+secretPath+"\npolicy:\n  file: "+policyPath+"\n")
+	return write("logbook.yaml", "server:\n  host: 127.0.0.1\n  port: 1\nwebhook:\n  secret_file: "+secretPath+"\npolicy:\n  file: "+policyPath+"\n"+tokenSection)
 }
 
 func TestRun_RefusesToStart(t *testing.T) {
@@ -119,7 +131,7 @@ func TestServe_SignedDeliveryThenStop(t *testing.T) {
 		t.Fatalf("config.Load: %v", err)
 	}
 	logs := &syncBuffer{}
-	svc, err := build(cfg, slog.New(slog.NewJSONHandler(logs, nil)))
+	svc, err := build(t.Context(), cfg, slog.New(slog.NewJSONHandler(logs, nil)))
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -183,5 +195,69 @@ func TestServe_SignedDeliveryThenStop(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("logs lack %s:\n%s", want, out)
 		}
+	}
+}
+
+func writePEM(t *testing.T) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "app.pem")
+	data := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestBuild_AppSourceWithPEM(t *testing.T) {
+	section := "token:\n  source: app\n  app:\n    id: 12345\n    private_key_file: " + writePEM(t) + "\n"
+	cfg, err := config.Load(writeSetupWithToken(t, goodPolicy, section))
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	logs := &syncBuffer{}
+	svc, err := build(t.Context(), cfg, slog.New(slog.NewJSONHandler(logs, nil)))
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if _, ok := svc.tokens.(*token.AppSource); !ok {
+		t.Fatalf("got %T, want *token.AppSource", svc.tokens)
+	}
+	if !strings.Contains(logs.String(), `"msg":"token source ready","source":"app","issuer":"app_id=12345"`) {
+		t.Fatalf("got logs %s", logs.String())
+	}
+}
+
+func TestRun_TokenSourceRefusesToStart(t *testing.T) {
+	garbage := filepath.Join(t.TempDir(), "garbage.pem")
+	if err := os.WriteFile(garbage, []byte("-----BEGIN RSA PRIVATE KEY-----\nbm90IGEga2V5\n-----END RSA PRIVATE KEY-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vault := "    key_vault:\n      key_id: https://v.vault.azure.net/keys/app\n      client_id: %s\n      tenant_id: 00000000-0000-0000-0000-000000000002\n      token_file: /var/run/secrets/azure/token\n"
+	tests := []struct {
+		name    string
+		section string
+		want    string
+	}{
+		{name: "neither key", section: "token:\n  source: app\n  app:\n    id: 1\n", want: "token.app.private_key_file or token.app.key_vault.key_id is required"},
+		{name: "both keys", section: "token:\n  source: app\n  app:\n    id: 1\n    private_key_file: /k\n" + fmt.Sprintf(vault, "00000000-0000-0000-0000-000000000001"), want: "not both"},
+		{name: "unreadable PEM", section: "token:\n  source: app\n  app:\n    id: 1\n    private_key_file: /nonexistent/app.pem\n", want: "token.app.private_key_file: open /nonexistent/app.pem"},
+		{name: "refused PEM", section: "token:\n  source: app\n  app:\n    id: 1\n    private_key_file: " + garbage + "\n", want: "invalid GitHub App private key"},
+		{name: "Key Vault configuration refused", section: "token:\n  source: app\n  app:\n    id: 1\n" + fmt.Sprintf(vault, "not-a-guid"), want: "token.app.key_vault: invalid Azure Key Vault signer configuration"},
+		{name: "github-sts over plain http", section: "token:\n  source: sts\n  sts:\n    url: http://sts.example.com\n    identity: capture\n    token_file: /t\n", want: "token.sts: invalid token source configuration: url"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run(t.Context(), []string{"-config", writeSetupWithToken(t, goodPolicy, tt.section)}, &stdout, &stderr); code != 1 {
+				t.Fatalf("got exit code %d, want 1", code)
+			}
+			if !strings.Contains(stdout.String(), tt.want) {
+				t.Fatalf("got log %s, want it to name %q", stdout.String(), tt.want)
+			}
+		})
 	}
 }

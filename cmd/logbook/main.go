@@ -19,12 +19,15 @@ import (
 	"syscall"
 	"time"
 
+	ghkit "github.com/depthmark/go-ghkit"
+	"github.com/depthmark/go-ghkit/azure"
 	ghwebhook "github.com/depthmark/go-ghkit/webhook"
 
 	"github.com/depthmark/ci-logbook/internal/config"
 	"github.com/depthmark/ci-logbook/internal/policy"
 	"github.com/depthmark/ci-logbook/internal/queue"
 	"github.com/depthmark/ci-logbook/internal/runner"
+	"github.com/depthmark/ci-logbook/internal/token"
 	"github.com/depthmark/ci-logbook/internal/webhook"
 )
 
@@ -35,6 +38,14 @@ const (
 	readTimeout       = 10 * time.Second
 	writeTimeout      = 10 * time.Second
 	idleTimeout       = 120 * time.Second
+)
+
+const (
+	// githubTimeout bounds each call to GitHub or github-sts.
+	githubTimeout = 30 * time.Second
+	// primeTimeout bounds the App's first signature at startup, a call to
+	// Azure when the key is in Key Vault.
+	primeTimeout = 30 * time.Second
 )
 
 func main() {
@@ -62,7 +73,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	logger := slog.New(slog.NewJSONHandler(stdout, &slog.HandlerOptions{Level: logLevel(cfg.Server.LogLevel)}))
 
-	svc, err := build(cfg, logger)
+	svc, err := build(ctx, cfg, logger)
 	if err != nil {
 		logger.Error("startup refused", "error", err)
 		return 1
@@ -84,11 +95,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 type service struct {
 	handler http.Handler
 	queue   *queue.Memory
-	logger  *slog.Logger
+	// tokens reads job logs from task 0003 on.
+	tokens token.Source
+	logger *slog.Logger
 }
 
 // build connects every component from cfg. It is the composition root.
-func build(cfg *config.Settings, logger *slog.Logger) (*service, error) {
+func build(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (*service, error) {
+	tokens, err := newTokenSource(ctx, cfg, logger)
+	if err != nil {
+		return nil, err
+	}
 	secrets, err := cfg.Webhook.Secrets()
 	if err != nil {
 		return nil, err
@@ -135,7 +152,89 @@ func build(cfg *config.Settings, logger *slog.Logger) (*service, error) {
 		"max_body_bytes", cfg.Webhook.MaxBodyBytes,
 		"queue_capacity", q.Cap(),
 	)
-	return &service{handler: mux, queue: q, logger: logger}, nil
+	return &service{handler: mux, queue: q, tokens: tokens, logger: logger}, nil
+}
+
+// newTokenSource builds the installation token source cfg chooses. For the
+// App, it signs one JWT before returning, so a key that cannot sign stops the
+// start instead of the first capture.
+func newTokenSource(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (token.Source, error) {
+	switch cfg.Token.Source {
+	case config.TokenSourceApp:
+		app := cfg.Token.App
+		signer, err := newSigner(app)
+		if err != nil {
+			return nil, err
+		}
+		issuer, issuedAs := ghkit.AppID(app.ID), "app_id="+strconv.FormatInt(app.ID, 10)
+		if app.ClientID != "" {
+			issuer, issuedAs = ghkit.ClientID(app.ClientID), "client_id="+app.ClientID
+		}
+		ghApp, err := ghkit.New(issuer, signer,
+			ghkit.WithBaseURL(cfg.GitHub.APIURL),
+			ghkit.WithHTTPClient(&http.Client{Timeout: githubTimeout}),
+			ghkit.WithTrace(ghkit.AuditTrace(logger)))
+		if err != nil {
+			return nil, fmt.Errorf("token.app with github.api_url %q: %w", cfg.GitHub.APIURL, err)
+		}
+		primeCtx, cancel := context.WithTimeout(ctx, primeTimeout)
+		defer cancel()
+		if err := ghApp.Prime(primeCtx); err != nil {
+			return nil, fmt.Errorf("token.app: the App key cannot sign: %w", err)
+		}
+		src, err := token.NewAppSource(ghApp, nil)
+		if err != nil {
+			return nil, fmt.Errorf("token.app: %w", err)
+		}
+		logger.Info("token source ready", "source", config.TokenSourceApp, "issuer", issuedAs, "github_api_url", cfg.GitHub.APIURL)
+		return src, nil
+	case config.TokenSourceSTS:
+		sts := cfg.Token.STS
+		src, err := token.NewSTSSource(token.STSConfig{
+			URL:       sts.URL,
+			Identity:  sts.Identity,
+			App:       sts.App,
+			TokenFile: sts.TokenFile,
+			APIURL:    cfg.GitHub.APIURL,
+			Client:    &http.Client{Timeout: githubTimeout},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("token.sts: %w", err)
+		}
+		logger.Info("token source ready", "source", config.TokenSourceSTS, "sts_url", sts.URL, "identity", sts.Identity, "github_api_url", cfg.GitHub.APIURL)
+		return src, nil
+	default:
+		// config.Validate refuses any other value; this keeps a new one
+		// from passing silently.
+		return nil, fmt.Errorf("token.source %q has no implementation", cfg.Token.Source)
+	}
+}
+
+// newSigner returns the App key's signer: a mounted PEM, or a key in Azure
+// Key Vault that never leaves the vault.
+func newSigner(app config.AppTokenConfig) (ghkit.Signer, error) {
+	if app.PrivateKeyFile != "" {
+		pemBytes, err := os.ReadFile(app.PrivateKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("token.app.private_key_file: %w", err)
+		}
+		signer, err := ghkit.NewPEMSigner(pemBytes)
+		clear(pemBytes)
+		if err != nil {
+			return nil, fmt.Errorf("token.app.private_key_file %s: %w", app.PrivateKeyFile, err)
+		}
+		return signer, nil
+	}
+	key, err := azure.NewKey(azure.Config{
+		KeyID:     app.KeyVault.KeyID,
+		ClientID:  app.KeyVault.ClientID,
+		TenantID:  app.KeyVault.TenantID,
+		TokenFile: app.KeyVault.TokenFile,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("token.app.key_vault: %w", err)
+	}
+	return key, nil
 }
 
 // serve answers on ln until ctx ends, then stops taking requests and waits
