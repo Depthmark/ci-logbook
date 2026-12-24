@@ -18,7 +18,7 @@ func writeFile(t *testing.T, name, content string) string {
 	return path
 }
 
-const minimal = "webhook:\n  secret_file: /run/secrets/webhook\npolicy:\n  file: /etc/logbook/policy.yaml\n"
+const minimal = "webhook:\n  secret_file: /run/secrets/webhook\npolicy:\n  file: /etc/logbook/policy.yaml\ntoken:\n  source: sts\n  sts:\n    url: https://sts.example.com\n    identity: capture\n    token_file: /var/run/secrets/tokens/sts\n"
 
 func TestLoad_DefaultsFileThenEnvironment(t *testing.T) {
 	path := writeFile(t, "logbook.yaml", minimal+`server:
@@ -63,9 +63,15 @@ func TestLoad_EnvironmentOnly(t *testing.T) {
 	t.Setenv("LOGBOOK_POLICY_FILE", "/etc/logbook/policy.yaml")
 	t.Setenv("LOGBOOK_WEBHOOK_MAX_BODY_BYTES", "4096")
 	t.Setenv("LOGBOOK_QUEUE_CAPACITY", "5")
+	t.Setenv("LOGBOOK_TOKEN_SOURCE", "app")
+	t.Setenv("LOGBOOK_TOKEN_APP_ID", "12345")
+	t.Setenv("LOGBOOK_TOKEN_APP_PRIVATE_KEY_FILE", "/run/secrets/app.pem")
 	cfg, err := Load("")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Token.App.ID != 12345 || cfg.Token.App.PrivateKeyFile != "/run/secrets/app.pem" || cfg.GitHub.APIURL != "https://api.github.com" {
+		t.Fatalf("got token %+v, github %+v", cfg.Token, cfg.GitHub)
 	}
 	if cfg.Webhook.MaxBodyBytes != 4096 || cfg.Queue.Capacity != 5 {
 		t.Fatalf("got %+v %+v", cfg.Webhook, cfg.Queue)

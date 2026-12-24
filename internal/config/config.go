@@ -48,6 +48,55 @@ type Settings struct {
 	Policy  PolicyConfig  `yaml:"policy"`
 	Runner  RunnerConfig  `yaml:"runner"`
 	Queue   QueueConfig   `yaml:"queue"`
+	GitHub  GitHubConfig  `yaml:"github"`
+	Token   TokenConfig   `yaml:"token"`
+}
+
+// GitHubConfig is the GitHub instance logbook reads logs from.
+type GitHubConfig struct {
+	// APIURL is the REST API: https://api.github.com, or
+	// https://HOST/api/v3 on GitHub Enterprise Server.
+	APIURL string `yaml:"api_url"`
+}
+
+// Token sources.
+const (
+	TokenSourceApp = "app"
+	TokenSourceSTS = "sts"
+)
+
+// TokenConfig chooses where installation tokens come from. Source has no
+// default: who holds the App key is the operator's decision.
+type TokenConfig struct {
+	Source string         `yaml:"source"`
+	App    AppTokenConfig `yaml:"app"`
+	STS    STSTokenConfig `yaml:"sts"`
+}
+
+// AppTokenConfig is logbook's own GitHub App. Set ID or ClientID, and
+// PrivateKeyFile or KeyVault.KeyID.
+type AppTokenConfig struct {
+	ID             int64          `yaml:"id"`
+	ClientID       string         `yaml:"client_id"`
+	PrivateKeyFile string         `yaml:"private_key_file"`
+	KeyVault       KeyVaultConfig `yaml:"key_vault"`
+}
+
+// KeyVaultConfig is an App key in Azure Key Vault, signed with as one
+// workload identity; go-ghkit/azure checks each field.
+type KeyVaultConfig struct {
+	KeyID     string `yaml:"key_id"`
+	ClientID  string `yaml:"client_id"`
+	TenantID  string `yaml:"tenant_id"`
+	TokenFile string `yaml:"token_file"`
+}
+
+// STSTokenConfig is the github-sts broker.
+type STSTokenConfig struct {
+	URL       string `yaml:"url"`
+	Identity  string `yaml:"identity"`
+	App       string `yaml:"app"`
+	TokenFile string `yaml:"token_file"`
 }
 
 // ServerConfig is the HTTP server.
@@ -102,6 +151,7 @@ func defaults() *Settings {
 		},
 		Webhook: WebhookConfig{MaxBodyBytes: defaultMaxBodyBytes},
 		Queue:   QueueConfig{Capacity: 10_000},
+		GitHub:  GitHubConfig{APIURL: "https://api.github.com"},
 	}
 }
 
@@ -139,11 +189,35 @@ func applyEnv(cfg *Settings) error {
 		{"LOGBOOK_WEBHOOK_SECRET_FILE", &cfg.Webhook.SecretFile},
 		{"LOGBOOK_WEBHOOK_NEXT_SECRET_FILE", &cfg.Webhook.NextSecretFile},
 		{"LOGBOOK_POLICY_FILE", &cfg.Policy.File},
+		{"LOGBOOK_GITHUB_API_URL", &cfg.GitHub.APIURL},
+		{"LOGBOOK_TOKEN_SOURCE", &cfg.Token.Source},
+		{"LOGBOOK_TOKEN_APP_CLIENT_ID", &cfg.Token.App.ClientID},
+		{"LOGBOOK_TOKEN_APP_PRIVATE_KEY_FILE", &cfg.Token.App.PrivateKeyFile},
+		{"LOGBOOK_TOKEN_APP_KEY_VAULT_KEY_ID", &cfg.Token.App.KeyVault.KeyID},
+		{"LOGBOOK_TOKEN_APP_KEY_VAULT_CLIENT_ID", &cfg.Token.App.KeyVault.ClientID},
+		{"LOGBOOK_TOKEN_APP_KEY_VAULT_TENANT_ID", &cfg.Token.App.KeyVault.TenantID},
+		{"LOGBOOK_TOKEN_APP_KEY_VAULT_TOKEN_FILE", &cfg.Token.App.KeyVault.TokenFile},
+		{"LOGBOOK_TOKEN_STS_URL", &cfg.Token.STS.URL},
+		{"LOGBOOK_TOKEN_STS_IDENTITY", &cfg.Token.STS.Identity},
+		{"LOGBOOK_TOKEN_STS_APP", &cfg.Token.STS.App},
+		{"LOGBOOK_TOKEN_STS_TOKEN_FILE", &cfg.Token.STS.TokenFile},
 	}
 	for _, s := range strs {
 		if v := os.Getenv(s.name); v != "" {
 			*s.dst = v
 		}
+	}
+	// The Azure workload identity webhook projects the token and names its
+	// path in this variable; an explicit setting still wins.
+	if cfg.Token.App.KeyVault.KeyID != "" && cfg.Token.App.KeyVault.TokenFile == "" {
+		cfg.Token.App.KeyVault.TokenFile = os.Getenv("AZURE_FEDERATED_TOKEN_FILE")
+	}
+	if v := os.Getenv("LOGBOOK_TOKEN_APP_ID"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return fmt.Errorf("%w: LOGBOOK_TOKEN_APP_ID must be a whole number (got %q)", ErrInvalid, v)
+		}
+		cfg.Token.App.ID = n
 	}
 	if err := envInt("LOGBOOK_SERVER_PORT", &cfg.Server.Port); err != nil {
 		return err
@@ -206,6 +280,46 @@ func (s *Settings) Validate() error {
 	}
 	if _, err := runner.NewClassifier(s.Runner.Mappings()); err != nil {
 		return invalid("runner.classes%w", err)
+	}
+	if s.GitHub.APIURL == "" {
+		return invalid("github.api_url is required")
+	}
+	return s.Token.validate()
+}
+
+// validate checks the chosen source's settings. go-ghkit, go-ghkit/azure
+// and internal/token check the values themselves at startup, naming the
+// setting through the caller.
+func (t TokenConfig) validate() error {
+	invalid := func(format string, args ...any) error {
+		return fmt.Errorf("%w: "+format, append([]any{ErrInvalid}, args...)...)
+	}
+	switch t.Source {
+	case TokenSourceApp:
+		app := t.App
+		switch {
+		case app.ID == 0 && app.ClientID == "":
+			return invalid("token.app.id or token.app.client_id is required")
+		case app.ID != 0 && app.ClientID != "":
+			return invalid("set token.app.id or token.app.client_id, not both")
+		case app.ID < 0:
+			return invalid("token.app.id must be positive (got %d)", app.ID)
+		case app.PrivateKeyFile == "" && app.KeyVault.KeyID == "":
+			return invalid("token.app.private_key_file or token.app.key_vault.key_id is required")
+		case app.PrivateKeyFile != "" && app.KeyVault.KeyID != "":
+			return invalid("set token.app.private_key_file or token.app.key_vault.key_id, not both")
+		}
+	case TokenSourceSTS:
+		switch {
+		case t.STS.URL == "":
+			return invalid("token.sts.url is required")
+		case t.STS.Identity == "":
+			return invalid("token.sts.identity is required: the trust policy github-sts selects")
+		case t.STS.TokenFile == "":
+			return invalid("token.sts.token_file is required: the projected token logbook presents")
+		}
+	default:
+		return invalid(`token.source must be "app" or "sts" (got %q)`, t.Source)
 	}
 	return nil
 }
