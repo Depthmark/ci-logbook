@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	ghkit "github.com/depthmark/go-ghkit"
 )
 
 // maxCacheEntries bounds the cached tokens, one per repository
@@ -17,40 +19,40 @@ const maxCacheEntries = 10_000
 // the caller's own, and no fetch is the safest one.
 type cache struct {
 	now   func() time.Time
-	fetch func(ctx context.Context, key string) (Token, error)
+	fetch func(ctx context.Context, key string) (ghkit.Token, error)
 
 	mu      sync.Mutex
-	entries map[string]Token // guarded by mu
+	entries map[string]ghkit.Token // guarded by mu
 	flight  flight
 }
 
-func newCache(now func() time.Time, fetch func(context.Context, string) (Token, error)) *cache {
-	return &cache{now: now, fetch: fetch, entries: make(map[string]Token)}
+func newCache(now func() time.Time, fetch func(context.Context, string) (ghkit.Token, error)) *cache {
+	return &cache{now: now, fetch: fetch, entries: make(map[string]ghkit.Token)}
 }
 
-func (c *cache) get(ctx context.Context, key string) (Token, error) {
+func (c *cache) get(ctx context.Context, key string) (ghkit.Token, error) {
 	if tok, ok := c.lookup(key); ok {
 		return tok, nil
 	}
-	return c.flight.do(ctx, key, func(ctx context.Context) (Token, error) {
+	return c.flight.do(ctx, key, func(ctx context.Context) (ghkit.Token, error) {
 		// A flight that ended just before this one began may have stored it.
 		if tok, ok := c.lookup(key); ok {
 			return tok, nil
 		}
 		tok, err := c.fetch(ctx, key)
 		if err != nil {
-			return Token{}, err
+			return ghkit.Token{}, err
 		}
 		c.store(key, tok)
 		return tok, nil
 	})
 }
 
-func (c *cache) fresh(tok Token) bool {
+func (c *cache) fresh(tok ghkit.Token) bool {
 	return !tok.ExpiresAt.IsZero() && c.now().Before(tok.ExpiresAt.Add(-refreshBefore))
 }
 
-func (c *cache) lookup(key string) (Token, bool) {
+func (c *cache) lookup(key string) (ghkit.Token, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	tok, ok := c.entries[key]
@@ -58,10 +60,10 @@ func (c *cache) lookup(key string) (Token, bool) {
 		return tok, true
 	}
 	delete(c.entries, key)
-	return Token{}, false
+	return ghkit.Token{}, false
 }
 
-func (c *cache) store(key string, tok Token) {
+func (c *cache) store(key string, tok ghkit.Token) {
 	if !c.fresh(tok) {
 		return
 	}
@@ -107,11 +109,11 @@ type flight struct {
 
 type call struct {
 	done chan struct{}
-	tok  Token
+	tok  ghkit.Token
 	err  error
 }
 
-func (f *flight) do(ctx context.Context, key string, fn func(context.Context) (Token, error)) (Token, error) {
+func (f *flight) do(ctx context.Context, key string, fn func(context.Context) (ghkit.Token, error)) (ghkit.Token, error) {
 	f.mu.Lock()
 	c, ok := f.calls[key]
 	if !ok {
@@ -137,6 +139,6 @@ func (f *flight) do(ctx context.Context, key string, fn func(context.Context) (T
 	case <-c.done:
 		return c.tok, c.err
 	case <-ctx.Done():
-		return Token{}, fmt.Errorf("waiting for a github-sts exchange: %w", ctx.Err())
+		return ghkit.Token{}, fmt.Errorf("waiting for a github-sts exchange: %w", ctx.Err())
 	}
 }

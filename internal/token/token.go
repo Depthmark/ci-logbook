@@ -4,28 +4,21 @@
 //
 // Every token asks for actions: read and nothing else. A grant wider than
 // that, GitHub's metadata: read aside, is refused and no token is returned
-// (security/1). No error, string or log form of a Token holds its value, only
-// its base64 SHA-256, the form GitHub's audit log uses.
+// (security/1). Both return go-ghkit's Token, which prints, logs and encodes
+// without its value.
 package token
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"net/http"
 	"regexp"
 	"slices"
 	"time"
-)
 
-// Issuers, as Token.IssuedBy names them.
-const (
-	IssuerApp = "app"
-	IssuerSTS = "sts"
+	ghkit "github.com/depthmark/go-ghkit"
 )
 
 // refreshBefore is how long before its expiry a cached token is replaced:
@@ -83,61 +76,10 @@ func (t Target) validate() error {
 	return nil
 }
 
-// Token is an installation token and what was granted with it.
-type Token struct {
-	// Value is sent as "Authorization: Bearer <Value>". Never log it.
-	Value string
-	// ExpiresAt is when the token stops working, zero when the issuer did
-	// not say.
-	ExpiresAt time.Time
-	// Permissions is what the issuer says it granted.
-	Permissions map[string]string
-	// Repositories lists the repositories the token reaches, nil for all of
-	// the installation's.
-	Repositories []string
-	// IssuedBy is IssuerApp or IssuerSTS.
-	IssuedBy string
-}
-
-// SHA256 returns the base64 SHA-256 of the token's value, the form GitHub's
-// audit log records as hashed_token.
-func (t Token) SHA256() string {
-	sum := sha256.Sum256([]byte(t.Value))
-	return base64.StdEncoding.EncodeToString(sum[:])
-}
-
-// LogValue implements slog.LogValuer, without the value.
-func (t Token) LogValue() slog.Value {
-	return slog.GroupValue(
-		slog.String("issued_by", t.IssuedBy),
-		slog.Time("expires_at", t.ExpiresAt),
-		slog.Any("permissions", t.Permissions),
-		slog.Int("repositories", len(t.Repositories)),
-		slog.String("sha256", t.SHA256()),
-	)
-}
-
-// String implements fmt.Stringer, without the value.
-func (t Token) String() string {
-	keys := slices.Sorted(maps.Keys(t.Permissions))
-	perms := make([]string, 0, len(keys))
-	for _, k := range keys {
-		perms = append(perms, k+":"+t.Permissions[k])
-	}
-	return fmt.Sprintf("token{issued_by=%s expires_at=%s permissions=%v sha256=%s}",
-		t.IssuedBy, t.ExpiresAt.UTC().Format(time.RFC3339), perms, t.SHA256())
-}
-
-// GoString implements fmt.GoStringer, without the value.
-func (t Token) GoString() string { return t.String() }
-
-// Format implements fmt.Formatter, so %v, %+v, %#v and %s all print String.
-func (t Token) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(t.String())) }
-
 // Source gets installation tokens for jobs.
 type Source interface {
 	// Token returns a token that can read target's job logs.
-	Token(ctx context.Context, target Target) (Token, error)
+	Token(ctx context.Context, target Target) (ghkit.Token, error)
 	// Transport returns an http.RoundTripper that sends each request to the
 	// GitHub API with a token for target, for a go-github client. It sends
 	// the token to the GitHub API host only.

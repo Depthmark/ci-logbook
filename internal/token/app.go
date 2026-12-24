@@ -46,24 +46,18 @@ func request() ghkit.TokenRequest {
 
 // Token implements Source. It returns go-ghkit's error, such as an
 // *ghkit.APIError, ghkit.ErrSign or ghkit.ErrWiderGrant, and no token.
-func (s *AppSource) Token(ctx context.Context, target Target) (Token, error) {
+func (s *AppSource) Token(ctx context.Context, target Target) (ghkit.Token, error) {
 	if err := target.validate(); err != nil {
-		return Token{}, err
+		return ghkit.Token{}, err
 	}
 	tok, err := s.app.InstallationToken(ctx, target.InstallationID, request())
 	if err != nil {
-		return Token{}, fmt.Errorf("getting a token for installation %d: %w", target.InstallationID, err)
+		return ghkit.Token{}, fmt.Errorf("getting a token for installation %d: %w", target.InstallationID, err)
 	}
 	if err := checkGrant(tok.Permissions); err != nil {
-		return Token{}, fmt.Errorf("token for installation %d: %w", target.InstallationID, err)
+		return ghkit.Token{}, fmt.Errorf("token for installation %d: %w", target.InstallationID, err)
 	}
-	return Token{
-		Value:        tok.Value,
-		ExpiresAt:    tok.ExpiresAt,
-		Permissions:  tok.Permissions,
-		Repositories: tok.Repositories,
-		IssuedBy:     IssuerApp,
-	}, nil
+	return tok, nil
 }
 
 // Transport implements Source with go-ghkit's InstallationTransport, which

@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	ghkit "github.com/depthmark/go-ghkit"
 )
 
 const (
@@ -182,9 +184,9 @@ func isLoopback(host string) bool {
 }
 
 // Token implements Source.
-func (s *STSSource) Token(ctx context.Context, target Target) (Token, error) {
+func (s *STSSource) Token(ctx context.Context, target Target) (ghkit.Token, error) {
 	if err := target.validate(); err != nil {
-		return Token{}, err
+		return ghkit.Token{}, err
 	}
 	return s.cache.get(ctx, target.scope())
 }
@@ -210,10 +212,10 @@ type exchangeError struct {
 }
 
 // exchange asks github-sts for a token for scope, owner/repo.
-func (s *STSSource) exchange(ctx context.Context, scope string) (Token, error) {
+func (s *STSSource) exchange(ctx context.Context, scope string) (ghkit.Token, error) {
 	subject, err := s.subjectToken()
 	if err != nil {
-		return Token{}, err
+		return ghkit.Token{}, err
 	}
 	u := *s.exchangeURL
 	q := url.Values{"scope": {scope}, "identity": {s.identity}, "permission": {"actions:read"}}
@@ -223,43 +225,43 @@ func (s *STSSource) exchange(ctx context.Context, scope string) (Token, error) {
 	u.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return Token{}, fmt.Errorf("building the github-sts request: %w", err)
+		return ghkit.Token{}, fmt.Errorf("building the github-sts request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+subject)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return Token{}, fmt.Errorf("calling github-sts: %w", err)
+		return ghkit.Token{}, fmt.Errorf("calling github-sts: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return Token{}, fmt.Errorf("reading the github-sts answer: %w", err)
+		return ghkit.Token{}, fmt.Errorf("reading the github-sts answer: %w", err)
 	}
 	if len(body) > maxResponseBytes {
-		return Token{}, fmt.Errorf("%w: the github-sts answer is over %d bytes", ErrUnexpectedResponse, maxResponseBytes)
+		return ghkit.Token{}, fmt.Errorf("%w: the github-sts answer is over %d bytes", ErrUnexpectedResponse, maxResponseBytes)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return Token{}, refusal(resp, body)
+		return ghkit.Token{}, refusal(resp, body)
 	}
 
 	var out exchangeResponse
 	if err := json.Unmarshal(body, &out); err != nil {
-		return Token{}, fmt.Errorf("%w: the github-sts answer is not JSON", ErrUnexpectedResponse)
+		return ghkit.Token{}, fmt.Errorf("%w: the github-sts answer is not JSON", ErrUnexpectedResponse)
 	}
 	switch {
 	case out.Token == "":
-		return Token{}, fmt.Errorf("%w: the github-sts answer has no token", ErrUnexpectedResponse)
+		return ghkit.Token{}, fmt.Errorf("%w: the github-sts answer has no token", ErrUnexpectedResponse)
 	case !strings.EqualFold(out.Scope, scope):
-		return Token{}, fmt.Errorf("%w: github-sts answered for another repository", ErrUnexpectedResponse)
+		return ghkit.Token{}, fmt.Errorf("%w: github-sts answered for another repository", ErrUnexpectedResponse)
 	}
 	if err := checkGrant(out.Permissions); err != nil {
 		// Out of task 0002's scope to revoke: the token expires within an
 		// hour, and it never leaves this function.
-		return Token{}, fmt.Errorf("github-sts token for %s: %w", scope, err)
+		return ghkit.Token{}, fmt.Errorf("github-sts token for %s: %w", scope, err)
 	}
-	tok := Token{Value: out.Token, Permissions: out.Permissions, Repositories: []string{scope}, IssuedBy: IssuerSTS}
+	tok := ghkit.Token{Value: out.Token, Permissions: out.Permissions, Repositories: []string{scope}}
 	if out.ExpiresIn != nil && *out.ExpiresIn > 0 {
 		tok.ExpiresAt = s.cache.now().Add(time.Duration(*out.ExpiresIn) * time.Second)
 	}

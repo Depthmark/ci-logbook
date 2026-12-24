@@ -40,7 +40,7 @@ func TestAppSource_OneTokenPerInstallation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Token(%s): %v", repo, err)
 		}
-		if tok.Value != appToken || tok.IssuedBy != IssuerApp || tok.ExpiresAt.IsZero() {
+		if tok.Value != appToken || tok.ExpiresAt.IsZero() {
 			t.Fatalf("got %v, want the App's token with its expiry", tok)
 		}
 		if !reflect.DeepEqual(tok.Permissions, map[string]string{"actions": "read", "metadata": "read"}) {

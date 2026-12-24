@@ -18,6 +18,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	ghkit "github.com/depthmark/go-ghkit"
 )
 
 const (
@@ -106,7 +108,7 @@ func TestSTSSource_Exchange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Token: %v", err)
 	}
-	if tok.Value != stsToken || tok.IssuedBy != IssuerSTS || !tok.ExpiresAt.Equal(now.Add(time.Hour)) {
+	if tok.Value != stsToken || !tok.ExpiresAt.Equal(now.Add(time.Hour)) {
 		t.Fatalf("got %v, want the github-sts token expiring in an hour", tok)
 	}
 	if got := sts.auth[0]; got != "Bearer "+subjectToken {
@@ -348,9 +350,9 @@ func TestNewSTSSource_Rejected(t *testing.T) {
 func TestCache_ReusesUntil10MinutesBeforeExpiry(t *testing.T) {
 	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 	var fetches int
-	c := newCache(func() time.Time { return now }, func(context.Context, string) (Token, error) {
+	c := newCache(func() time.Time { return now }, func(context.Context, string) (ghkit.Token, error) {
 		fetches++
-		return Token{Value: fmt.Sprintf("ghs_%d", fetches), ExpiresAt: now.Add(time.Hour)}, nil
+		return ghkit.Token{Value: fmt.Sprintf("ghs_%d", fetches), ExpiresAt: now.Add(time.Hour)}, nil
 	})
 	steps := []struct {
 		at          time.Duration
@@ -375,9 +377,9 @@ func TestCache_ReusesUntil10MinutesBeforeExpiry(t *testing.T) {
 
 func TestCache_NoExpiryIsNeverKept(t *testing.T) {
 	var fetches int
-	c := newCache(time.Now, func(context.Context, string) (Token, error) {
+	c := newCache(time.Now, func(context.Context, string) (ghkit.Token, error) {
 		fetches++
-		return Token{Value: "ghs_x"}, nil
+		return ghkit.Token{Value: "ghs_x"}, nil
 	})
 	for range 3 {
 		if _, err := c.get(t.Context(), "k"); err != nil {
@@ -393,10 +395,10 @@ func TestCache_FiftyCallersOneExchange(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var fetches atomic.Int32
 		release := make(chan struct{})
-		c := newCache(time.Now, func(ctx context.Context, _ string) (Token, error) {
+		c := newCache(time.Now, func(ctx context.Context, _ string) (ghkit.Token, error) {
 			fetches.Add(1)
 			<-release
-			return Token{Value: "ghs_shared", ExpiresAt: time.Now().Add(time.Hour)}, nil
+			return ghkit.Token{Value: "ghs_shared", ExpiresAt: time.Now().Add(time.Hour)}, nil
 		})
 		var wg sync.WaitGroup
 		values := make([]string, 50)
@@ -426,9 +428,9 @@ func TestCache_FiftyCallersOneExchange(t *testing.T) {
 func TestCache_CallerGivesUpOthersStillServed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
-		c := newCache(time.Now, func(ctx context.Context, _ string) (Token, error) {
+		c := newCache(time.Now, func(ctx context.Context, _ string) (ghkit.Token, error) {
 			<-release
-			return Token{Value: "ghs_x", ExpiresAt: time.Now().Add(time.Hour)}, nil
+			return ghkit.Token{Value: "ghs_x", ExpiresAt: time.Now().Add(time.Hour)}, nil
 		})
 		ctx, cancel := context.WithCancel(t.Context())
 		var first error
@@ -440,7 +442,7 @@ func TestCache_CallerGivesUpOthersStillServed(t *testing.T) {
 		if !errors.Is(first, context.Canceled) {
 			t.Fatalf("got %v, want context.Canceled", first)
 		}
-		var second Token
+		var second ghkit.Token
 		wg.Go(func() { second, _ = c.get(t.Context(), "k") })
 		synctest.Wait()
 		close(release)
@@ -451,22 +453,25 @@ func TestCache_CallerGivesUpOthersStillServed(t *testing.T) {
 	})
 }
 
-func TestToken_NoValueInStringsLogsOrErrors(t *testing.T) {
-	tok := Token{Value: "ghs_secret_value", ExpiresAt: time.Now(), Permissions: readGrant, IssuedBy: IssuerSTS}
-	var logs bytes.Buffer
-	slog.New(slog.NewJSONHandler(&logs, nil)).Info("token", "token", tok)
-	all := strings.Join([]string{
-		fmt.Sprint(tok), fmt.Sprintf("%v %+v %#v %s", tok, tok, tok, tok), tok.String(), logs.String(),
-		fmt.Errorf("wrapped: %v", tok).Error(),
-	}, "\n")
-	if strings.Contains(all, "ghs_secret_value") {
-		t.Fatalf("the token value leaked:\n%s", all)
+// The cache holds tokens in unexported fields, where fmt calls no method, so
+// a source must not reach them when it is printed or logged.
+func TestSTSSource_PrintingHidesCachedTokens(t *testing.T) {
+	sts := newFakeSTS(t, granted(readGrant, 3600))
+	src := newSTS(t, sts.server.URL, "https://api.github.com", nil)
+	if tok, err := src.Token(t.Context(), target); err != nil || tok.Value != stsToken {
+		t.Fatalf("got %v, %v, want a cached token", tok, err)
 	}
-	if !strings.Contains(logs.String(), tok.SHA256()) || !strings.Contains(tok.String(), tok.SHA256()) {
-		t.Fatalf("want the base64 SHA-256 in the log and the string:\n%s", all)
+	rt, err := src.Transport(target)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// printf ghs_secret_value | openssl dgst -sha256 -binary | base64
-	if tok.SHA256() != "XBgDqnfqVU8KJuHI7lcnYFiWz44RDrVNldGzTTrc50M=" {
-		t.Fatalf("got SHA-256 %s", tok.SHA256())
+	var out bytes.Buffer
+	for _, v := range []any{src, rt, struct{ Source Source }{src}} {
+		fmt.Fprintf(&out, "%v %+v %#v\n", v, v, v)
+		slog.New(slog.NewTextHandler(&out, nil)).Info("source", "source", v)
+		slog.New(slog.NewJSONHandler(&out, nil)).Info("source", "source", v)
+	}
+	if strings.Contains(out.String(), stsToken) {
+		t.Fatalf("the token value leaked:\n%s", out.String())
 	}
 }
