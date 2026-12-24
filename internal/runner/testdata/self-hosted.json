@@ -1,0 +1,67 @@
+{
+  "action": "completed",
+  "workflow_job": {
+    "id": 30002,
+    "run_id": 9876543210,
+    "run_url": "https://api.github.com/repos/octo-org/octo-repo/actions/runs/9876543210",
+    "run_attempt": 1,
+    "node_id": "CR_kwDOFixture",
+    "head_sha": "3484a3fb816e0859fd6e1cea078d76385ff50625",
+    "head_branch": "main",
+    "url": "https://api.github.com/repos/octo-org/octo-repo/actions/jobs/30002",
+    "html_url": "https://github.com/octo-org/octo-repo/actions/runs/9876543210/job/30002",
+    "status": "completed",
+    "conclusion": "success",
+    "created_at": "2026-12-18T10:33:58Z",
+    "started_at": "2026-12-18T10:34:58Z",
+    "completed_at": "2026-12-18T10:38:16Z",
+    "name": "build",
+    "steps": [
+      {
+        "name": "Set up job",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 1,
+        "started_at": "2026-12-18T10:34:58Z",
+        "completed_at": "2026-12-18T10:35:01Z"
+      }
+    ],
+    "check_run_url": "https://api.github.com/repos/octo-org/octo-repo/check-runs/30002",
+    "labels": [
+      "self-hosted",
+      "linux",
+      "x64"
+    ],
+    "runner_id": 41,
+    "runner_name": "build-vm-01",
+    "runner_group_id": 1,
+    "runner_group_name": "Default",
+    "workflow_name": "CI"
+  },
+  "repository": {
+    "id": 186853002,
+    "node_id": "R_kgDOFixture",
+    "name": "octo-repo",
+    "full_name": "octo-org/octo-repo",
+    "private": true,
+    "visibility": "private",
+    "owner": {
+      "login": "octo-org",
+      "id": 38302899,
+      "type": "Organization"
+    }
+  },
+  "organization": {
+    "login": "octo-org",
+    "id": 38302899
+  },
+  "installation": {
+    "id": 61234567,
+    "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNjEyMzQ1Njc="
+  },
+  "sender": {
+    "login": "octocat",
+    "id": 583231,
+    "type": "User"
+  }
+}

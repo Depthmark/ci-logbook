@@ -1,0 +1,71 @@
+# If you prefer the allow list template instead of the deny list, see community template:
+# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
+#
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with `go test -c`
+*.test
+
+# Code coverage profiles and other test artifacts
+*.out
+coverage.*
+*.coverprofile
+profile.cov
+
+# Dependency directories (remove the comment below to include it)
+# vendor/
+
+# Go workspace file
+go.work
+go.work.sum
+
+# env file
+.env
+
+# Editor/IDE
+.idea/
+.vscode/
+
+#Go package (binary output)
+bin/
+validation_local/
+
+# GoReleaser output. Must stay ignored: the Go toolchain stamps the binary
+# version from VCS state, and an untracked dist/ would mark the worktree
+# dirty and append "+dirty" to every released version string.
+dist/
+
+# Local development files. Anchored to the repository root: a bare
+# "scripts/" also matches docs/scripts/, which holds the documentation
+# validation tooling that documentation-contract.md requires.
+/scripts/
+
+# Hugo generated output
+docs/public/
+docs/.hugo_build.lock
+
+# Trust-policy schema staged into the site by `make docs-schema`. The source of
+# truth is internal/policy/yaml/schema_v1.json; a committed copy could drift
+# from it, so the published copy is generated and never checked in.
+docs/static/schemas/
+
+
+# Agents,  AIDLC
+.opencode
+.agents
+.opencode-sync-manifest
+.agents-tasks
+
+.aidlc-rule-details
+.claude
+aidlc-docs
+
+# Documentation
+
+.vale
+.vale.ini

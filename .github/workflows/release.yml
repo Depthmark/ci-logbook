@@ -1,0 +1,36 @@
+---
+name: Release
+
+# No workflow_dispatch: it could publish a tag whose commit the CI gate did not
+# check. To retry a failed release, re-run the failed jobs of its run.
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  ci:
+    name: CI Gate
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  docker:
+    name: Docker
+    needs: [ci]
+    uses: Depthmark/reusable-workflows/.github/workflows/docker-build-push.yml@9e48100b350978920f74c2bc287ed77691d15da5 # v1.4.2
+    with:
+      tag_name: ${{ github.ref_name }}
+      sign: true
+      attest: false
+    permissions:
+      contents: read
+      packages: write          # Push the image to GHCR
+      id-token: write          # Keyless Cosign signing identity
+      attestations: write      # Required by the called workflow even when attest is false
+      artifact-metadata: write # Required by the called workflow even when attest is false
