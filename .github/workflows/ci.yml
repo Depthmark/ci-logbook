@@ -1,0 +1,61 @@
+---
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_call: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  go:
+    name: Go
+    uses: Depthmark/reusable-workflows/.github/workflows/ci-go.yml@9e48100b350978920f74c2bc287ed77691d15da5 # v1.4.2
+    permissions:
+      contents: read
+    with:
+      # Built with go.mod's Go: a prebuilt linter refuses a newer go line.
+      golangci-lint-install-mode: goinstall
+
+  docker:
+    name: Docker
+    uses: Depthmark/reusable-workflows/.github/workflows/ci-docker.yml@9e48100b350978920f74c2bc287ed77691d15da5 # v1.4.2
+    permissions:
+      contents: read
+
+  # The reusable Go workflow has no govulncheck or tidy step yet, so they
+  # run here on every pull request, as in go-ghkit.
+  module:
+    name: Module checks
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: govulncheck
+        run: make vuln-check
+
+      - name: go.mod is tidy
+        run: make tidy-check

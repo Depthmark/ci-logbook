@@ -1,0 +1,25 @@
+---
+name: CI Actions
+
+on:
+  # No path filter: these checks are required on main, and a required check that
+  # never starts blocks the pull request.
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/**"
+
+concurrency:
+  group: ci-actions-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  ci:
+    uses: Depthmark/reusable-workflows/.github/workflows/ci-actions.yml@9e48100b350978920f74c2bc287ed77691d15da5 # v1.4.2
+    with:
+      poutine-skip-rules: "github_action_from_unverified_creator_used"
+    permissions:
+      contents: read

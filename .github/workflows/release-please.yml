@@ -1,0 +1,39 @@
+---
+name: Release Please
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release-please:
+    name: Release Please
+    runs-on: ubuntu-slim
+    permissions:
+      contents: write       # Create release commits, tags, and GitHub releases
+      pull-requests: write  # Open and update the release pull request
+      id-token: write       # Exchange this workflow's identity for an App token
+    steps:
+      # Keep the App token: a tag pushed with GITHUB_TOKEN starts no Release run.
+      - uses: Depthmark/github-sts-action@9014c80f47cad81e0a1295b112714d5c1b219d54 # v0.3.0
+        id: sts
+        with:
+          sts-url: https://github-sts.adelisle.com
+          audience: github-sts
+          scope: Depthmark/ci-logbook
+          identity: release
+          app: depthmark-release-bot
+
+      - name: Run Release Please
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          token: ${{ steps.sts.outputs.token }}
