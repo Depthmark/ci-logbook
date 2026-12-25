@@ -30,7 +30,7 @@ jobs:
     permissions:
       contents: read
 
-  # The reusable Go workflow has no govulncheck or tidy step yet, so they
+  # The reusable Go workflow has no govulncheck, license or tidy step yet, so they
   # run here on every pull request, as in go-ghkit.
   module:
     name: Module checks
@@ -56,6 +56,9 @@ jobs:
 
       - name: govulncheck
         run: make vuln-check
+
+      - name: Licenses and scanner modules
+        run: make license-check
 
       - name: go.mod is tidy
         run: make tidy-check
