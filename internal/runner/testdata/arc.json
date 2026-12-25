@@ -12,9 +12,9 @@
     "html_url": "https://github.com/octo-org/octo-repo/actions/runs/9876543210/job/30004",
     "status": "completed",
     "conclusion": "success",
-    "created_at": "2026-12-18T10:33:58Z",
-    "started_at": "2026-12-18T10:34:58Z",
-    "completed_at": "2026-12-18T10:38:16Z",
+    "created_at": "2026-12-25T16:40:46Z",
+    "started_at": "2026-12-25T16:40:49Z",
+    "completed_at": "2026-12-25T16:40:52Z",
     "name": "build",
     "steps": [
       {
@@ -22,18 +22,35 @@
         "status": "completed",
         "conclusion": "success",
         "number": 1,
-        "started_at": "2026-12-18T10:34:58Z",
-        "completed_at": "2026-12-18T10:35:01Z"
+        "started_at": "2026-12-25T16:40:50Z",
+        "completed_at": "2026-12-25T16:40:50Z"
+      },
+      {
+        "name": "Run echo \"logbook keeps this log\"",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 2,
+        "started_at": "2026-12-25T16:40:50Z",
+        "completed_at": "2026-12-25T16:40:51Z"
+      },
+      {
+        "name": "Complete job",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 3,
+        "started_at": "2026-12-25T16:40:51Z",
+        "completed_at": "2026-12-25T16:40:51Z"
       }
     ],
     "check_run_url": "https://api.github.com/repos/octo-org/octo-repo/check-runs/30004",
     "labels": [
-      "arc-runner-set"
+      "self-hosted",
+      "linux"
     ],
-    "runner_id": 77,
-    "runner_name": "arc-runner-set-7h2kx-runner-9tq4z",
-    "runner_group_id": 1,
-    "runner_group_name": "Default",
+    "runner_id": 251102,
+    "runner_name": "gha-runner-scale-set-runner-mhjn6",
+    "runner_group_id": 5,
+    "runner_group_name": "arc-runners",
     "workflow_name": "CI"
   },
   "repository": {

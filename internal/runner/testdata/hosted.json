@@ -12,9 +12,9 @@
     "html_url": "https://github.com/octo-org/octo-repo/actions/runs/9876543210/job/30001",
     "status": "completed",
     "conclusion": "success",
-    "created_at": "2026-12-18T10:33:58Z",
-    "started_at": "2026-12-18T10:34:58Z",
-    "completed_at": "2026-12-18T10:38:16Z",
+    "created_at": "2026-12-25T16:40:46Z",
+    "started_at": "2026-12-25T16:40:53Z",
+    "completed_at": "2026-12-25T16:40:56Z",
     "name": "build",
     "steps": [
       {
@@ -22,17 +22,33 @@
         "status": "completed",
         "conclusion": "success",
         "number": 1,
-        "started_at": "2026-12-18T10:34:58Z",
-        "completed_at": "2026-12-18T10:35:01Z"
+        "started_at": "2026-12-25T16:40:54Z",
+        "completed_at": "2026-12-25T16:40:54Z"
+      },
+      {
+        "name": "Run echo \"logbook keeps this log\"",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 2,
+        "started_at": "2026-12-25T16:40:54Z",
+        "completed_at": "2026-12-25T16:40:54Z"
+      },
+      {
+        "name": "Complete job",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 3,
+        "started_at": "2026-12-25T16:40:54Z",
+        "completed_at": "2026-12-25T16:40:54Z"
       }
     ],
     "check_run_url": "https://api.github.com/repos/octo-org/octo-repo/check-runs/30001",
     "labels": [
       "ubuntu-latest"
     ],
-    "runner_id": 5,
-    "runner_name": "GitHub Actions 5",
-    "runner_group_id": 2,
+    "runner_id": 1000001318,
+    "runner_name": "GitHub Actions 1000001318",
+    "runner_group_id": 0,
     "runner_group_name": "GitHub Actions",
     "workflow_name": "CI"
   },

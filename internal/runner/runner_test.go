@@ -13,13 +13,14 @@ import (
 
 // The fixtures in testdata follow the shape of octokit/webhooks
 // payload-examples/api.github.com/workflow_job: one delivery per runner type.
-// Replace them with deliveries recorded on the task 0004 test organization.
+// The jobs in hosted, arc and never-started were recorded from GitHub on
+// 2026-12-25, with IDs, labels and names that identify the repository replaced.
 
 // operatorMappings is how an operator would name larger, ARC and vendor
 // runners, which GitHub reports like any self-hosted runner.
 var operatorMappings = []Mapping{
 	{Class: "larger", Groups: []string{"larger-runners"}},
-	{Class: "arc", Labels: []string{"arc-*"}},
+	{Class: "arc", Groups: []string{"arc-*"}},
 	{Class: "vendor", Labels: []string{"blacksmith-*", "namespace-profile-*"}},
 }
 
