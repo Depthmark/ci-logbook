@@ -1,0 +1,22 @@
+# logbook's own GitHub App, its private key in a Secret.
+webhook:
+  existingSecret: ci-logbook
+policy:
+  apiVersion: logbook/v1
+  kind: CapturePolicy
+  rules:
+    - name: arc-raw
+      match:
+        runner.class: arc
+      capture: {mode: raw, class: ops}
+token:
+  source: app
+  app:
+    id: 6386524
+    existingSecret: ci-logbook
+# The policy's arc class: logbook only knows github-hosted, self-hosted, unknown
+# and none by itself.
+config:
+  runner:
+    classes:
+      - {name: arc, labels: ["arc-*"]}

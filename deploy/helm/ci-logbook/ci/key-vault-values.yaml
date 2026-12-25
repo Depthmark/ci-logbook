@@ -1,0 +1,39 @@
+# logbook's own GitHub App, its private key in Azure Key Vault. Also turns on
+# every optional resource.
+webhook:
+  existingSecret: ci-logbook
+  nextSecretKey: next-webhook-secret
+policy:
+  apiVersion: logbook/v1
+  kind: CapturePolicy
+  rules:
+    - name: everything-metadata
+      match:
+        runner.labels: "*"
+      capture: {mode: metadata, class: ops}
+token:
+  source: app
+  app:
+    clientId: Iv23liEXAMPLE
+    keyVault:
+      keyId: https://example.vault.azure.net/keys/ci-logbook
+      clientId: 00000000-0000-0000-0000-000000000001
+      tenantId: 00000000-0000-0000-0000-000000000002
+config:
+  server: {log_level: debug, shutdown_timeout: 20s}
+  webhook: {max_body_bytes: 2097152}
+  queue: {capacity: 500}
+  github: {api_url: https://api.github.com}
+  runner:
+    classes:
+      - {name: larger, labels: ["ubuntu-*-cores"]}
+httproute:
+  enabled: true
+  parentRefs:
+    - {name: gateway, namespace: gateway-system, sectionName: https}
+  hostnames: [logbook.example.com]
+networkPolicy:
+  enabled: true
+  ingressFrom:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: gateway-system}

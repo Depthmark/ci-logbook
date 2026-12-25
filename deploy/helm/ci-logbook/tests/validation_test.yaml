@@ -1,0 +1,41 @@
+suite: refused values
+release:
+  name: ci-logbook
+templates:
+  - configmap.yaml
+values:
+  - ../ci/app-key-values.yaml
+tests:
+  - it: needs the webhook Secret
+    set: {webhook.existingSecret: ""}
+    asserts: [{failedTemplate: {errorPattern: webhook.existingSecret is required}}]
+  - it: needs a policy
+    set: {policy: null}
+    asserts: [{failedTemplate: {errorPattern: policy is required}}]
+  - it: needs a token source
+    set: {token.source: ""}
+    asserts: [{failedTemplate: {errorPattern: token.source is required}}]
+  - it: needs an App ID or a client ID
+    set: {token.app.id: 0}
+    asserts: [{failedTemplate: {errorPattern: token.app.id or token.app.clientId is required}}]
+  - it: refuses both an App ID and a client ID
+    set: {token.app.clientId: Iv23liEXAMPLE}
+    asserts: [{failedTemplate: {errorPattern: "token.app.id or token.app.clientId, not both"}}]
+  - it: needs an App key
+    set: {token.app.existingSecret: ""}
+    asserts: [{failedTemplate: {errorPattern: token.app.existingSecret or token.app.keyVault.keyId is required}}]
+  - it: refuses two App keys
+    set: {token.app.keyVault.keyId: "https://example.vault.azure.net/keys/k"}
+    asserts: [{failedTemplate: {errorPattern: "token.app.existingSecret or token.app.keyVault.keyId, not both"}}]
+  - it: needs the identity that signs with a Key Vault key
+    set: {token.app.existingSecret: "", token.app.keyVault.keyId: "https://example.vault.azure.net/keys/k"}
+    asserts: [{failedTemplate: {errorPattern: token.app.keyVault.clientId and token.app.keyVault.tenantId}}]
+  - it: needs the github-sts URL and identity
+    set: {token.source: sts}
+    asserts: [{failedTemplate: {errorPattern: "token.sts.url, token.sts.identity"}}]
+  - it: refuses a rotation to the same key
+    set: {webhook.nextSecretKey: webhook-secret}
+    asserts: [{failedTemplate: {errorPattern: webhook.nextSecretKey must differ}}]
+  - it: refuses a route on every hostname
+    set: {httproute.enabled: true, httproute.parentRefs: [{name: gateway}]}
+    asserts: [{failedTemplate: {errorPattern: httproute.parentRefs and httproute.hostnames are required}}]

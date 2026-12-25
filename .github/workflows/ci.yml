@@ -24,6 +24,60 @@ jobs:
       # Built with go.mod's Go: a prebuilt linter refuses a newer go line.
       golangci-lint-install-mode: goinstall
 
+  helm:
+    name: Helm
+    uses: Depthmark/reusable-workflows/.github/workflows/ci-helm.yml@9e48100b350978920f74c2bc287ed77691d15da5 # v1.4.2
+    permissions:
+      contents: read
+    with:
+      chart-dir: deploy/helm/ci-logbook
+      # The chart refuses to render without its required values.
+      render-values-file: deploy/helm/ci-logbook/ci/app-key-values.yaml
+      # It only compares charts/ and helm/ at the root, so a stale README here
+      # would pass. The chart job checks it.
+      run-helm-docs: false
+
+  # Not ci-helm-integration.yml: the chart needs a Secret that exists before the
+  # install, and the test sends signed deliveries.
+  chart:
+    name: Chart in kind
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: The chart's README is up to date
+        run: make -C deploy/helm helm-docs-check
+
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - name: Install kind
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+
+      - name: Build logbook
+        run: docker build -t logbook:test .
+
+      - name: Test the chart
+        run: make -C deploy/helm integration IMAGE=logbook:test
+
   docker:
     name: Docker
     uses: Depthmark/reusable-workflows/.github/workflows/ci-docker.yml@9e48100b350978920f74c2bc287ed77691d15da5 # v1.4.2

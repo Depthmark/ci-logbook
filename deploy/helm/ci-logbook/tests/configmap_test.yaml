@@ -1,0 +1,74 @@
+suite: configuration
+release:
+  name: ci-logbook
+templates:
+  - configmap.yaml
+values:
+  - ../ci/app-key-values.yaml
+tests:
+  - it: writes the App ID as a whole number and the mounted paths
+    asserts:
+      - equal:
+          path: data["config.yaml"]
+          value: |
+            policy:
+              file: /etc/ci-logbook/config/policy.yaml
+            runner:
+              classes:
+              - labels:
+                - arc-*
+                name: arc
+            server:
+              port: 8080
+            token:
+              app:
+                id: 6386524
+                private_key_file: /etc/ci-logbook/app/private-key.pem
+              source: app
+            webhook:
+              secret_file: /etc/ci-logbook/webhook/current
+
+  - it: writes a Key Vault key, the next secret and every other setting
+    values: [../ci/key-vault-values.yaml]
+    set:
+      token.app.id: 0
+      token.app.existingSecret: ""
+    asserts:
+      - equal:
+          path: data["config.yaml"]
+          value: |
+            github:
+              api_url: https://api.github.com
+            policy:
+              file: /etc/ci-logbook/config/policy.yaml
+            queue:
+              capacity: 500
+            runner:
+              classes:
+              - labels:
+                - ubuntu-*-cores
+                name: larger
+            server:
+              log_level: debug
+              port: 8080
+              shutdown_timeout: 20s
+            token:
+              app:
+                client_id: Iv23liEXAMPLE
+                key_vault:
+                  client_id: 00000000-0000-0000-0000-000000000001
+                  key_id: https://example.vault.azure.net/keys/ci-logbook
+                  tenant_id: 00000000-0000-0000-0000-000000000002
+                  token_file: /var/run/secrets/ci-logbook/token
+              source: app
+            webhook:
+              max_body_bytes: 2097152
+              next_secret_file: /etc/ci-logbook/webhook/next
+              secret_file: /etc/ci-logbook/webhook/current
+
+  - it: writes the github-sts broker, and its App only when named
+    values: [../ci/github-sts-values.yaml]
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: "source: sts\n  sts:\n    identity: ci-logbook\n    token_file: /var/run/secrets/ci-logbook/token\n    url: https://github-sts.example.com\n"

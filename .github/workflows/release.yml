@@ -34,3 +34,23 @@ jobs:
       id-token: write          # Keyless Cosign signing identity
       attestations: write      # Required by the called workflow even when attest is false
       artifact-metadata: write # Required by the called workflow even when attest is false
+
+  # After the image, which the chart's appVersion names.
+  helm:
+    name: Helm
+    needs: [docker]
+    uses: Depthmark/reusable-workflows/.github/workflows/helm-package-push.yml@9e48100b350978920f74c2bc287ed77691d15da5 # v1.4.2
+    with:
+      tag_name: ${{ github.ref_name }}
+      chart-dir: deploy/helm/ci-logbook
+      # Releases are immutable once published, so no file can be added to one.
+      # The chart is in GHCR.
+      upload-to-release: false
+      sign: true
+      attest: false
+    permissions:
+      contents: write          # Required by the called workflow even when upload-to-release is false
+      packages: write          # Push the chart to GHCR
+      id-token: write          # Keyless Cosign signing identity
+      attestations: write      # Required by the called workflow even when attest is false
+      artifact-metadata: write # Required by the called workflow even when attest is false
