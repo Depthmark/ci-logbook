@@ -18,7 +18,7 @@ func writeFile(t *testing.T, name, content string) string {
 	return path
 }
 
-const minimal = "webhook:\n  secret_file: /run/secrets/webhook\npolicy:\n  file: /etc/logbook/policy.yaml\ntoken:\n  source: sts\n  sts:\n    url: https://sts.example.com\n    identity: capture\n    token_file: /var/run/secrets/tokens/sts\n"
+const minimal = "webhook:\n  secret_file: /run/secrets/webhook\npolicy:\n  file: /etc/logbook/policy.yaml\ntoken:\n  source: sts\n  sts:\n    url: https://sts.example.com\n    identity: capture\n    token_file: /var/run/secrets/tokens/sts\nstorage:\n  fs:\n    dir: /var/lib/ci-logbook\n"
 
 func TestLoad_DefaultsFileThenEnvironment(t *testing.T) {
 	path := writeFile(t, "logbook.yaml", minimal+`server:
@@ -63,6 +63,7 @@ func TestLoad_EnvironmentOnly(t *testing.T) {
 	t.Setenv("LOGBOOK_POLICY_FILE", "/etc/logbook/policy.yaml")
 	t.Setenv("LOGBOOK_WEBHOOK_MAX_BODY_BYTES", "4096")
 	t.Setenv("LOGBOOK_QUEUE_CAPACITY", "5")
+	t.Setenv("LOGBOOK_STORAGE_FS_DIR", "/var/lib/ci-logbook")
 	t.Setenv("LOGBOOK_TOKEN_SOURCE", "app")
 	t.Setenv("LOGBOOK_TOKEN_APP_ID", "12345")
 	t.Setenv("LOGBOOK_TOKEN_APP_PRIVATE_KEY_FILE", "/run/secrets/app.pem")
@@ -73,8 +74,8 @@ func TestLoad_EnvironmentOnly(t *testing.T) {
 	if cfg.Token.App.ID != 12345 || cfg.Token.App.PrivateKeyFile != "/run/secrets/app.pem" || cfg.GitHub.APIURL != "https://api.github.com" {
 		t.Fatalf("got token %+v, github %+v", cfg.Token, cfg.GitHub)
 	}
-	if cfg.Webhook.MaxBodyBytes != 4096 || cfg.Queue.Capacity != 5 {
-		t.Fatalf("got %+v %+v", cfg.Webhook, cfg.Queue)
+	if cfg.Webhook.MaxBodyBytes != 4096 || cfg.Queue.Capacity != 5 || cfg.Storage.FS.Dir != "/var/lib/ci-logbook" {
+		t.Fatalf("got %+v %+v %+v", cfg.Webhook, cfg.Queue, cfg.Storage)
 	}
 }
 
@@ -90,6 +91,8 @@ func TestLoad_Rejected(t *testing.T) {
 		{name: "second document", file: minimal + "---\n" + minimal, want: "only one YAML document"},
 		{name: "no secret file", file: "policy:\n  file: /p.yaml\n", want: "webhook.secret_file is required"},
 		{name: "no policy file", file: "webhook:\n  secret_file: /s\n", want: "policy.file is required"},
+		{name: "no storage", file: base, want: "storage.fs.dir is required"},
+		{name: "relative storage", file: base + "storage:\n  fs:\n    dir: logs\n", want: `(got "logs")`},
 		{name: "same secret twice", file: minimal + "", env: map[string]string{"LOGBOOK_WEBHOOK_NEXT_SECRET_FILE": "/run/secrets/webhook"}, want: "must differ"},
 		{name: "port out of range", file: minimal + "server:\n  port: 70000\n", want: "server.port must be between 1 and 65535 (got 70000)"},
 		{name: "log level", file: minimal + "server:\n  log_level: verbose\n", want: `server.log_level must be "debug", "info", "warn" or "error" (got "verbose")`},

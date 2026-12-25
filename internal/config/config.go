@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -50,6 +51,19 @@ type Settings struct {
 	Queue   QueueConfig   `yaml:"queue"`
 	GitHub  GitHubConfig  `yaml:"github"`
 	Token   TokenConfig   `yaml:"token"`
+	Storage StorageConfig `yaml:"storage"`
+}
+
+// StorageConfig is where job logs are stored.
+type StorageConfig struct {
+	FS FSStorageConfig `yaml:"fs"`
+}
+
+// FSStorageConfig stores logs as files in one folder.
+type FSStorageConfig struct {
+	// Dir is that folder, such as the mount of a PersistentVolumeClaim. It
+	// must exist. Required.
+	Dir string `yaml:"dir"`
 }
 
 // GitHubConfig is the GitHub instance logbook reads logs from.
@@ -201,6 +215,7 @@ func applyEnv(cfg *Settings) error {
 		{"LOGBOOK_TOKEN_STS_IDENTITY", &cfg.Token.STS.Identity},
 		{"LOGBOOK_TOKEN_STS_APP", &cfg.Token.STS.App},
 		{"LOGBOOK_TOKEN_STS_TOKEN_FILE", &cfg.Token.STS.TokenFile},
+		{"LOGBOOK_STORAGE_FS_DIR", &cfg.Storage.FS.Dir},
 	}
 	for _, s := range strs {
 		if v := os.Getenv(s.name); v != "" {
@@ -275,6 +290,8 @@ func (s *Settings) Validate() error {
 		return invalid("webhook.max_body_bytes must be between %d and %d (got %d)", minMaxBodyBytes, maxMaxBodyBytes, s.Webhook.MaxBodyBytes)
 	case s.Policy.File == "":
 		return invalid("policy.file is required: the path of the logbook/v1 CapturePolicy file")
+	case !filepath.IsAbs(s.Storage.FS.Dir):
+		return invalid("storage.fs.dir is required: the absolute path of the folder job logs are stored in (got %q)", s.Storage.FS.Dir)
 	case s.Queue.Capacity < 1 || s.Queue.Capacity > maxQueueCapacity:
 		return invalid("queue.capacity must be between 1 and %d (got %d)", maxQueueCapacity, s.Queue.Capacity)
 	}

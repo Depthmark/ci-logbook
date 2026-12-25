@@ -18,6 +18,14 @@ tests:
       - equal: {path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
       - equal: {path: spec.template.spec.automountServiceAccountToken, value: false}
 
+  - it: stores logs on the claim, and rewrites their mode at no start
+    template: deployment.yaml
+    set: {storage.existingClaim: job-logs}
+    asserts:
+      - contains: {path: spec.template.spec.volumes, content: {name: logs, persistentVolumeClaim: {claimName: job-logs}}}
+      - contains: {path: "spec.template.spec.containers[0].volumeMounts", content: {name: logs, mountPath: /var/lib/ci-logbook}}
+      - equal: {path: spec.template.spec.securityContext.fsGroupChangePolicy, value: OnRootMismatch}
+
   - it: pins the image by digest when one is given
     template: deployment.yaml
     set:

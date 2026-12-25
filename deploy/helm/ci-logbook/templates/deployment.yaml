@@ -67,6 +67,7 @@ spec:
           volumeMounts:
             - {name: config, mountPath: /etc/ci-logbook/config, readOnly: true}
             - {name: webhook, mountPath: /etc/ci-logbook/webhook, readOnly: true}
+            - {name: logs, mountPath: /var/lib/ci-logbook}
             {{- if and (eq .Values.token.source "app") .Values.token.app.existingSecret }}
             - {name: app, mountPath: /etc/ci-logbook/app, readOnly: true}
             {{- end }}
@@ -87,6 +88,9 @@ spec:
               {{- with .Values.webhook.nextSecretKey }}
               - {key: {{ . | quote }}, path: next}
               {{- end }}
+        - name: logs
+          persistentVolumeClaim:
+            claimName: {{ .Values.storage.existingClaim }}
         {{- if and (eq .Values.token.source "app") .Values.token.app.existingSecret }}
         - name: app
           secret:

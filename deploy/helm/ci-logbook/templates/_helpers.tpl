@@ -66,6 +66,7 @@ api://AzureADTokenExchange
 {{- end -}}
 {{- $_ := set $config "webhook" $webhook -}}
 {{- $_ := set $config "policy" (dict "file" "/etc/ci-logbook/config/policy.yaml") -}}
+{{- $_ := set $config "storage" (dict "fs" (dict "dir" "/var/lib/ci-logbook")) -}}
 {{- $token := dict "source" .Values.token.source -}}
 {{- if eq .Values.token.source "sts" -}}
 {{- with .Values.token.sts -}}
@@ -104,6 +105,9 @@ since a schema would also refuse a bare `helm lint`. */}}
 {{- end -}}
 {{- if not .Values.policy -}}
 {{- fail "policy is required: a logbook/v1 CapturePolicy document" -}}
+{{- end -}}
+{{- if not .Values.storage.existingClaim -}}
+{{- fail "storage.existingClaim is required: the PersistentVolumeClaim job logs are stored on" -}}
 {{- end -}}
 {{- if eq .Values.token.source "app" -}}
 {{- with .Values.token.app -}}
