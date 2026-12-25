@@ -1,0 +1,19 @@
+version: "2"
+
+linters:
+  enable:
+    - depguard
+  settings:
+    depguard:
+      rules:
+        no-scanner:
+          files:
+            - $all
+            - "!$test"
+          deny:
+            - pkg: os/exec$
+              desc: "ADR 0004: logbook never starts a scanner, it calls a scanner container over HTTP"
+            - pkg: github.com/trufflesecurity/
+              desc: "ADR 0004: scanner code never enters the logbook binary"
+            - pkg: github.com/zricethezav/gitleaks/
+              desc: "ADR 0004: scanner code never enters the logbook binary"
