@@ -1,6 +1,8 @@
 # logbook's own GitHub App, its private key in a Secret.
 webhook:
   existingSecret: ci-logbook
+storage:
+  existingClaim: ci-logbook
 policy:
   apiVersion: logbook/v1
   kind: CapturePolicy

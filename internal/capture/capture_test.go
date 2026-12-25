@@ -1,0 +1,413 @@
+package capture
+
+import (
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/depthmark/ci-logbook/internal/sink"
+)
+
+func TestAttempt_StoresTheLogOnce(t *testing.T) {
+	g := &fakeGitHub{}
+	f := overHTTP(t, g)
+	attempt := func() {
+		t.Helper()
+		if err := f.worker.attempt(t.Context(), &task{Job: job(44), log: f.worker.logger}); err != nil {
+			t.Fatalf("attempt: %v", err)
+		}
+	}
+	attempt()
+
+	stored, err := os.Open(filepath.Join(f.dir, filepath.FromSlash(keyFor(44))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stored.Close() }()
+	unzipped, err := gzip.NewReader(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := io.ReadAll(unzipped)
+	if err != nil || string(content) != rawText {
+		t.Fatalf("got %q, %v, want GitHub's bytes", content, err)
+	}
+	digest := sha256.Sum256(content)
+	lines := f.logs.lines(t, "log stored")
+	if len(lines) != 1 || lines[0]["key"] != keyFor(44) || lines[0]["content_sha256"] != hex.EncodeToString(digest[:]) || lines[0]["content_bytes"] != float64(len(rawText)) {
+		t.Fatalf("got log lines %v", lines)
+	}
+	if got := g.seen[0].Header.Get("Authorization"); got != "" {
+		t.Errorf("the log host received Authorization %q", got)
+	}
+
+	// The same delivery again, or another pod's.
+	attempt()
+	if got := len(f.logs.lines(t, "log already stored")); got != 1 {
+		t.Errorf("got %d lines that the log was already stored, want 1", got)
+	}
+	if got := g.called("log/44"); got != 1 {
+		t.Errorf("the log was downloaded %d times, want 1", got)
+	}
+	if got := f.objects(t); !slices.Equal(got, []string{keyFor(44)}) {
+		t.Errorf("got files %v", got)
+	}
+}
+
+func TestAttempt_LosingToAnotherPodIsStored(t *testing.T) {
+	g := &fakeGitHub{}
+	f := overHTTP(t, g)
+	// The other pod stores the log while this one downloads it.
+	g.log = func(w http.ResponseWriter, r *http.Request, _ string) {
+		if _, err := f.worker.sink.Create(r.Context(), keyFor(44), strings.NewReader("theirs")); err != nil {
+			t.Errorf("the other pod: %v", err)
+		}
+		_, _ = io.WriteString(w, rawText)
+	}
+	if err := f.worker.attempt(t.Context(), &task{Job: job(44), log: f.worker.logger}); err != nil {
+		t.Fatalf("got %v, want no error", err)
+	}
+	if got := f.objects(t); !slices.Equal(got, []string{keyFor(44)}) {
+		t.Errorf("got files %v", got)
+	}
+}
+
+// fullSink is a sink whose disk is full halfway through a log.
+type fullSink struct{ sink.Sink }
+
+func (fullSink) Create(_ context.Context, _ string, body io.Reader) (sink.Receipt, error) {
+	_, _ = io.CopyN(io.Discard, body, 1)
+	return sink.Receipt{}, syscall.ENOSPC
+}
+
+func TestAttempt_FailureStoresNothing(t *testing.T) {
+	status := func(code int) func(http.ResponseWriter, string, int) {
+		return func(w http.ResponseWriter, _ string, _ int) { w.WriteHeader(code) }
+	}
+	location := func(to string) func(http.ResponseWriter, string, int) {
+		return func(w http.ResponseWriter, _ string, _ int) {
+			w.Header().Set("Location", to)
+			w.WriteHeader(http.StatusFound)
+		}
+	}
+	tests := []struct {
+		name   string
+		github *fakeGitHub
+		setup  func(*Worker)
+		is     error
+		want   string
+	}{
+		{name: "no such run", github: &fakeGitHub{run: func(w http.ResponseWriter, _ int) { w.WriteHeader(http.StatusNotFound) }}, is: errNotFound},
+		{name: "another run", github: &fakeGitHub{run: func(w http.ResponseWriter, _ int) {
+			_, _ = io.WriteString(w, `{"id":34,"created_at":"2026-11-30T23:59:59Z"}`)
+		}}, want: "not this run"},
+		{name: "a run without a date", github: &fakeGitHub{run: func(w http.ResponseWriter, _ int) { _, _ = io.WriteString(w, `{"id":33}`) }}, want: "not this run"},
+		{name: "no log yet", github: &fakeGitHub{address: status(http.StatusNotFound)}, is: errNotFound},
+		{name: "an expired log", github: &fakeGitHub{address: status(http.StatusGone)}, is: errNotFound},
+		{name: "GitHub is down", github: &fakeGitHub{address: status(http.StatusBadGateway)}, want: "502"},
+		{name: "an address that is not https", github: &fakeGitHub{address: location("http://logs.example.com/1?" + signature)}, want: "not https"},
+		{name: "an address that is not a URL", github: &fakeGitHub{address: location("https://logs.example.com:port/1?" + signature)}, want: "not a URL"},
+		{name: "a log host nobody answers at", github: &fakeGitHub{address: location("https://127.0.0.1:1/1?" + signature)}, want: "downloading the log"},
+		{name: "a log host that refuses", github: &fakeGitHub{log: func(w http.ResponseWriter, _ *http.Request, _ string) { w.WriteHeader(http.StatusForbidden) }}, want: "answered 403"},
+		{name: "a log host that redirects", github: &fakeGitHub{log: func(w http.ResponseWriter, r *http.Request, _ string) {
+			http.Redirect(w, r, "https://elsewhere.example.com/", http.StatusFound)
+		}}, want: "answered 302"},
+		{name: "a cut stream", github: &fakeGitHub{log: func(w http.ResponseWriter, _ *http.Request, _ string) {
+			w.Header().Set("Content-Length", "1000000")
+			_, _ = io.WriteString(w, rawText)
+		}}, is: io.ErrUnexpectedEOF},
+		{name: "a log over the limit", github: &fakeGitHub{}, setup: func(w *Worker) { w.maxLogBytes = int64(len(rawText)) - 1 }, is: errTooLarge},
+		{name: "a full disk", setup: func(w *Worker) { w.sink = fullSink{w.sink} }, github: &fakeGitHub{log: func(w http.ResponseWriter, _ *http.Request, _ string) {
+			_, _ = io.WriteString(w, strings.Repeat(rawText, 10_000))
+		}}, is: syscall.ENOSPC},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := overHTTP(t, tt.github)
+			if tt.setup != nil {
+				tt.setup(f.worker)
+			}
+			err := f.worker.attempt(t.Context(), &task{Job: job(44), log: f.worker.logger})
+			if err == nil {
+				t.Fatal("got no error")
+			}
+			if tt.is != nil && !errors.Is(err, tt.is) {
+				t.Errorf("got %v, want %v", err, tt.is)
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("got %v, want it to say %q", err, tt.want)
+			}
+			if strings.Contains(err.Error(), "sig=") {
+				t.Errorf("the error holds the signed address: %v", err)
+			}
+			if got := f.objects(t); len(got) != 0 {
+				t.Errorf("got files %v, want none", got)
+			}
+		})
+	}
+}
+
+func TestAttempt_ALogAtTheLimitIsStored(t *testing.T) {
+	f := overHTTP(t, &fakeGitHub{})
+	f.worker.maxLogBytes = int64(len(rawText))
+	if err := f.worker.attempt(t.Context(), &task{Job: job(44), log: f.worker.logger}); err != nil {
+		t.Fatalf("got %v, want no error", err)
+	}
+}
+
+// start runs f's worker and returns what stops it and waits for it.
+func (f *fixture) start(t *testing.T) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); f.worker.Run(ctx) }()
+	return func() { cancel(); <-done }
+}
+
+func TestRun_RetriesUntilGitHubHasTheLog(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := &fakeGitHub{}
+		g.address = func(w http.ResponseWriter, _ string, n int) {
+			if n <= 3 {
+				w.WriteHeader([]int{http.StatusNotFound, http.StatusBadGateway, http.StatusNotFound}[n-1])
+				return
+			}
+			w.Header().Set("Location", "https://logs.example.com/logs/44?"+signature)
+			w.WriteHeader(http.StatusFound)
+		}
+		f := inMemory(t, g)
+		f.enqueue(t, job(44))
+		defer f.start(t)()
+
+		time.Sleep(69 * time.Second) // attempts at 0, 10 and 30 seconds
+		synctest.Wait()
+		if got := g.called("address/44"); got != 3 {
+			t.Fatalf("got %d attempts in 69 seconds, want 3", got)
+		}
+		time.Sleep(2 * time.Second) // and at 70
+		synctest.Wait()
+		if got := f.logs.lines(t, "log stored"); len(got) != 1 {
+			t.Fatalf("got %v, want the log stored on the fourth attempt", got)
+		}
+		if got := g.called("run"); got != 1 {
+			t.Errorf("the run was read %d times, want 1", got)
+		}
+	})
+}
+
+func TestRun_GivesUpAfterThirtyMinutes(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		status int
+		code   string
+	}{
+		{name: "a log that never comes", status: http.StatusNotFound, code: CodeMissing},
+		{name: "a GitHub that stays down", status: http.StatusBadGateway, code: CodeFailed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := &fakeGitHub{address: func(w http.ResponseWriter, _ string, _ int) { w.WriteHeader(tt.status) }}
+				f := inMemory(t, g)
+				f.enqueue(t, job(44))
+				defer f.start(t)()
+
+				time.Sleep(retryFor - time.Second)
+				synctest.Wait()
+				if got := f.logs.lines(t, "log not stored"); len(got) != 0 {
+					t.Fatalf("gave up before 30 minutes: %v", got)
+				}
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				got := f.logs.lines(t, "log not stored")
+				if len(got) != 1 || got[0]["code"] != tt.code || got[0]["job_id"] != float64(44) || got[0]["delivery_id"] != "delivery-44" {
+					t.Fatalf("got %v, want one line with code %s", got, tt.code)
+				}
+			})
+		})
+	}
+}
+
+func TestRun_AWaitingJobHoldsUpNoOther(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := &fakeGitHub{}
+		g.address = func(w http.ResponseWriter, id string, _ int) {
+			if id != "99" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Location", "https://logs.example.com/logs/99?"+signature)
+			w.WriteHeader(http.StatusFound)
+		}
+		f := inMemory(t, g)
+		for id := range int64(3 * maxDownloads) {
+			f.enqueue(t, job(id+1))
+		}
+		excluded := job(98)
+		excluded.Mode, excluded.Class = "metadata", ""
+		f.enqueue(t, excluded, job(99))
+		defer f.start(t)()
+
+		synctest.Wait() // no time passes
+		if got := f.logs.lines(t, "log stored"); len(got) != 1 || got[0]["job_id"] != float64(99) {
+			t.Fatalf("got %v, want job 99 stored at once", got)
+		}
+		if strings.Contains(f.logs.String(), `"job_id":98`) {
+			t.Errorf("a metadata-only job was worked on:\n%s", f.logs)
+		}
+	})
+}
+
+func TestRun_WaitsAsLongAsGitHubSays(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := &fakeGitHub{}
+		g.run = func(w http.ResponseWriter, n int) {
+			if n == 1 {
+				w.Header().Set("Retry-After", "3000")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":33,"created_at":"2026-11-30T23:59:59Z"}`)
+		}
+		f := inMemory(t, g)
+		f.enqueue(t, job(44))
+		defer f.start(t)()
+
+		time.Sleep(49 * time.Minute) // longer than a job is retried for
+		synctest.Wait()
+		if got := g.called("run"); got != 1 {
+			t.Fatalf("GitHub was called %d times during the pause it asked for, want 1", got)
+		}
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		if got := f.logs.lines(t, "log stored"); len(got) != 1 {
+			t.Fatalf("got %v, want the log stored after the pause; logs:\n%s", got, f.logs)
+		}
+		if got := f.logs.lines(t, "GitHub paused the installation"); len(got) != 1 {
+			t.Errorf("got %v, want the pause logged once", got)
+		}
+	})
+}
+
+func TestRun_TooLargeIsNotRetried(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := &fakeGitHub{}
+		f := inMemory(t, g)
+		f.worker.maxLogBytes = 1
+		f.enqueue(t, job(44))
+		defer f.start(t)()
+
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if got := f.logs.lines(t, "log not stored"); len(got) != 1 || got[0]["code"] != CodeTooLarge || g.called("log/44") != 1 {
+			t.Fatalf("got %v and %d downloads, want one line with code %s and 1 download", got, g.called("log/44"), CodeTooLarge)
+		}
+	})
+}
+
+func TestRun_StopFinishesADownloadOrNamesTheJob(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// takes is how long the download needs after the stop.
+		takes time.Duration
+		msg   string
+	}{
+		{name: "within the stop timeout", takes: 5 * time.Second, msg: "log stored"},
+		{name: "past the stop timeout", takes: time.Hour, msg: "log not stored"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := &fakeGitHub{}
+				g.log = func(w http.ResponseWriter, r *http.Request, id string) {
+					select {
+					case <-time.After(tt.takes):
+						_, _ = io.WriteString(w, rawText)
+					case <-r.Context().Done():
+					}
+				}
+				g.address = func(w http.ResponseWriter, id string, _ int) {
+					if id == "45" { // waits to be retried when the stop comes
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					w.Header().Set("Location", "https://logs.example.com/logs/"+id+"?"+signature)
+					w.WriteHeader(http.StatusFound)
+				}
+				f := inMemory(t, g)
+				f.enqueue(t, job(44), job(45))
+				stop := f.start(t)
+				synctest.Wait()
+
+				began := time.Now()
+				stop()
+				if took := time.Since(began); took != min(tt.takes, f.worker.stopTimeout) {
+					t.Errorf("the stop took %s, want %s", took, min(tt.takes, f.worker.stopTimeout))
+				}
+				byJob := map[float64]map[string]any{}
+				for _, l := range slices.Concat(f.logs.lines(t, "log stored"), f.logs.lines(t, "log not stored")) {
+					byJob[l["job_id"].(float64)] = l
+				}
+				if byJob[44]["msg"] != tt.msg {
+					t.Errorf("job 44: got %v, want %q", byJob[44], tt.msg)
+				}
+				if byJob[45]["msg"] != "log not stored" || byJob[45]["code"] != CodeStopped {
+					t.Errorf("job 45: got %v, want code %s", byJob[45], CodeStopped)
+				}
+				if stored := len(f.objects(t)); (tt.msg == "log stored") != (stored == 1) {
+					t.Errorf("got %d files", stored)
+				}
+			})
+		})
+	}
+}
+
+func TestSourceOf(t *testing.T) {
+	for api, want := range map[string]string{
+		"https://api.github.com":            "github.com",
+		"https://api.Octo.ghe.com/":         "octo.ghe.com",
+		"https://github.example.com/api/v3": "github.example.com",
+		"https://api.example.com/api/v3":    "api.example.com",
+	} {
+		if got, err := sourceOf(api); err != nil || got != want {
+			t.Errorf("sourceOf(%q): got %q, %v, want %q", api, got, err, want)
+		}
+	}
+	for _, api := range []string{"", "api.github.com", "https://[::1]:8443", "https://%zz"} {
+		if got, err := sourceOf(api); err == nil {
+			t.Errorf("sourceOf(%q): got %q, want an error", api, got)
+		}
+	}
+}
+
+func TestNew_RefusesAnIncompleteConfig(t *testing.T) {
+	f := inMemory(t, &fakeGitHub{})
+	good := Config{Queue: f.queue, Tokens: tokens{}, Sink: f.worker.sink, APIURL: "https://api.github.com", StopTimeout: time.Second, Logger: f.worker.logger}
+	if _, err := New(good); err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for name, change := range map[string]func(*Config){
+		"queue":        func(c *Config) { c.Queue = nil },
+		"tokens":       func(c *Config) { c.Tokens = nil },
+		"sink":         func(c *Config) { c.Sink = nil },
+		"logger":       func(c *Config) { c.Logger = nil },
+		"API URL":      func(c *Config) { c.APIURL = "" },
+		"stop timeout": func(c *Config) { c.StopTimeout = 0 },
+	} {
+		cfg := good
+		change(&cfg)
+		if _, err := New(cfg); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("without %s: got %v, want ErrInvalidConfig", name, err)
+		}
+	}
+}

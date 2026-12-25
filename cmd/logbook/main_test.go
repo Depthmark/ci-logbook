@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,8 +58,8 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// writeSetup writes a secret, a policy and a configuration file with a
-// github-sts token source, and returns the configuration's path.
+// writeSetup writes a secret, a policy, a storage folder and a configuration
+// file with a github-sts token source, and returns the configuration's path.
 func writeSetup(t *testing.T, policyDoc string) string {
 	t.Helper()
 	return writeSetupWithToken(t, policyDoc, "token:\n  source: sts\n  sts:\n    url: https://sts.example.com\n    identity: capture\n    token_file: /var/run/secrets/tokens/sts\n")
@@ -77,7 +78,11 @@ func writeSetupWithToken(t *testing.T, policyDoc, tokenSection string) string {
 	}
 	secretPath := write("secret", secret+"\n")
 	policyPath := write("policy.yaml", policyDoc)
-	return write("logbook.yaml", "server:\n  host: 127.0.0.1\n  port: 1\nwebhook:\n  secret_file: "+secretPath+"\npolicy:\n  file: "+policyPath+"\n"+tokenSection)
+	storage := filepath.Join(dir, "storage")
+	if err := os.Mkdir(storage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return write("logbook.yaml", "server:\n  host: 127.0.0.1\n  port: 1\nwebhook:\n  secret_file: "+secretPath+"\npolicy:\n  file: "+policyPath+"\nstorage:\n  fs:\n    dir: "+storage+"\n"+tokenSection)
 }
 
 func TestRun_RefusesToStart(t *testing.T) {
@@ -118,6 +123,20 @@ func TestRun_ConfigurationRefused(t *testing.T) {
 	}
 }
 
+func TestRun_StorageRefusesToStart(t *testing.T) {
+	path := writeSetup(t, goodPolicy)
+	if err := os.Remove(filepath.Join(filepath.Dir(path), "storage")); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"-config", path}, &stdout, &stderr); code != 1 {
+		t.Fatalf("got exit code %d, want 1", code)
+	}
+	if !strings.Contains(stdout.String(), "storage.fs.dir: opening the storage folder") {
+		t.Fatalf("got %s, want the setting named", stdout.String())
+	}
+}
+
 func TestRun_BadFlag(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(t.Context(), []string{"-nope"}, &stdout, &stderr); code != 2 {
@@ -125,8 +144,28 @@ func TestRun_BadFlag(t *testing.T) {
 	}
 }
 
+// fakeGitHub gives logbook's App a token, and answers 404 when it asks for a
+// job's run. The channel receives each such call's Authorization.
+func fakeGitHub(t *testing.T) (apiURL string, asked <-chan string) {
+	t.Helper()
+	calls := make(chan string, 1)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"token":"ghs_test","expires_at":"2099-01-01T00:00:00Z","permissions":{"actions":"read","metadata":"read"},"repository_selection":"all"}`)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		calls <- r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusNotFound)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv.URL, calls
+}
+
 func TestServe_SignedDeliveryThenStop(t *testing.T) {
-	cfg, err := config.Load(writeSetup(t, goodPolicy))
+	apiURL, asked := fakeGitHub(t)
+	cfg, err := config.Load(writeSetupWithToken(t, goodPolicy, "github:\n  api_url: "+apiURL+"\ntoken:\n  source: app\n  app:\n    id: 12345\n    private_key_file: "+writePEM(t)+"\n"))
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
@@ -182,8 +221,8 @@ func TestServe_SignedDeliveryThenStop(t *testing.T) {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<10)).Decode(&refusal); err != nil || refusal["code"] != "invalid_signature" {
 		t.Fatalf("unsigned: got %v %v, want code invalid_signature", refusal, err)
 	}
-	if svc.queue.Len() != 1 {
-		t.Fatalf("got %d jobs queued, want 1", svc.queue.Len())
+	if got := <-asked; got != "Bearer ghs_test" {
+		t.Fatalf("GitHub was asked for the run with %q, want the installation's token", got)
 	}
 
 	cancel()
@@ -191,7 +230,7 @@ func TestServe_SignedDeliveryThenStop(t *testing.T) {
 		t.Fatalf("serve: %v", err)
 	}
 	out := logs.String()
-	for _, want := range []string{`"msg":"capture decided"`, `"job_id":30001`, `"runner_class":"github-hosted"`, `"rules":["hosted-raw"]`, `"mode":"raw"`, `"class":"ops"`, `"policy_sha256":"`, `"msg":"queued jobs dropped at stop","jobs":1`, `"msg":"logbook stopped"`} {
+	for _, want := range []string{`"msg":"capture decided"`, `"job_id":30001`, `"runner_class":"github-hosted"`, `"rules":["hosted-raw"]`, `"mode":"raw"`, `"class":"ops"`, `"policy_sha256":"`, `"msg":"log not stored"`, `"code":"stopped"`, `"msg":"logbook stopped"`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("logs lack %s:\n%s", want, out)
 		}

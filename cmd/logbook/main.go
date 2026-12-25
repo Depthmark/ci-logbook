@@ -1,7 +1,7 @@
 // Command logbook receives the workflow_job deliveries of the logbook GitHub
-// App, verifies each signature, and decides from the capture policy which job
-// logs to keep. It exits non-zero, naming the setting, on any configuration
-// or policy error.
+// App, verifies each signature, decides from the capture policy which job logs
+// to keep, and stores those once. It exits non-zero, naming the setting, on
+// any configuration or policy error.
 package main
 
 import (
@@ -23,10 +23,12 @@ import (
 	"github.com/depthmark/go-ghkit/azure"
 	ghwebhook "github.com/depthmark/go-ghkit/webhook"
 
+	"github.com/depthmark/ci-logbook/internal/capture"
 	"github.com/depthmark/ci-logbook/internal/config"
 	"github.com/depthmark/ci-logbook/internal/policy"
 	"github.com/depthmark/ci-logbook/internal/queue"
 	"github.com/depthmark/ci-logbook/internal/runner"
+	"github.com/depthmark/ci-logbook/internal/sink/fs"
 	"github.com/depthmark/ci-logbook/internal/token"
 	"github.com/depthmark/ci-logbook/internal/webhook"
 )
@@ -95,9 +97,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 type service struct {
 	handler http.Handler
 	queue   *queue.Memory
-	// tokens reads job logs from task 0003 on.
-	tokens token.Source
-	logger *slog.Logger
+	tokens  token.Source
+	worker  *capture.Worker
+	logger  *slog.Logger
 }
 
 // build connects every component from cfg. It is the composition root.
@@ -126,6 +128,21 @@ func build(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (*ser
 	if err != nil {
 		return nil, fmt.Errorf("queue.capacity: %w", err)
 	}
+	store, err := fs.New(cfg.Storage.FS.Dir)
+	if err != nil {
+		return nil, fmt.Errorf("storage.fs.dir: %w", err)
+	}
+	worker, err := capture.New(capture.Config{
+		Queue:       q,
+		Tokens:      tokens,
+		Sink:        store,
+		APIURL:      cfg.GitHub.APIURL,
+		StopTimeout: cfg.Server.ShutdownTimeout,
+		Logger:      logger,
+	})
+	if err != nil {
+		return nil, err
+	}
 	endpoint, err := webhook.New(webhook.Config{
 		Verifier:   verifier,
 		Classifier: classifier,
@@ -151,8 +168,9 @@ func build(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (*ser
 		"webhook_secrets", len(secrets),
 		"max_body_bytes", cfg.Webhook.MaxBodyBytes,
 		"queue_capacity", q.Cap(),
+		"storage_fs_dir", cfg.Storage.FS.Dir,
 	)
-	return &service{handler: mux, queue: q, tokens: tokens, logger: logger}, nil
+	return &service{handler: mux, queue: q, tokens: tokens, worker: worker, logger: logger}, nil
 }
 
 // newTokenSource builds the installation token source cfg chooses. For the
@@ -237,9 +255,17 @@ func newSigner(app config.AppTokenConfig) (ghkit.Signer, error) {
 	return key, nil
 }
 
-// serve answers on ln until ctx ends, then stops taking requests and waits
-// up to shutdownTimeout for those in flight.
+// serve answers on ln and stores logs until ctx ends, then stops taking
+// requests and jobs, and waits up to shutdownTimeout for those in flight.
 func (s *service) serve(ctx context.Context, ln net.Listener, shutdownTimeout time.Duration) error {
+	ctx, stop := context.WithCancel(ctx)
+	captured := make(chan struct{})
+	go func() {
+		defer close(captured)
+		s.worker.Run(ctx)
+	}()
+	defer func() { stop(); <-captured }()
+
 	srv := &http.Server{
 		Handler:           s.handler,
 		ReadHeaderTimeout: readHeaderTimeout,
@@ -266,9 +292,10 @@ func (s *service) serve(ctx context.Context, ln net.Listener, shutdownTimeout ti
 	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("serving: %w", err)
 	}
+	<-captured
 	if n := s.queue.Len(); n > 0 {
-		// The in-memory queue has no consumer until task 0003, and no
-		// storage until a Postgres queue: these must be redelivered.
+		// The queue has no storage until a Postgres queue: these must be
+		// redelivered.
 		s.logger.Warn("queued jobs dropped at stop", "jobs", n)
 	}
 	s.logger.Info("logbook stopped")

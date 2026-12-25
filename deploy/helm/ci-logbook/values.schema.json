@@ -69,6 +69,15 @@
     "policy": {
       "type": "object"
     },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingClaim": {
+          "type": "string"
+        }
+      }
+    },
     "token": {
       "type": "object",
       "additionalProperties": false,

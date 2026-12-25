@@ -3,7 +3,7 @@ module github.com/depthmark/ci-logbook
 go 1.27.5
 
 require (
-	github.com/depthmark/go-ghkit v0.3.0
+	github.com/depthmark/go-ghkit v0.3.1
 	github.com/depthmark/go-ghkit/azure v0.2.2
 	github.com/google/go-github/v93 v93.0.0
 	gopkg.in/yaml.v3 v3.0.1

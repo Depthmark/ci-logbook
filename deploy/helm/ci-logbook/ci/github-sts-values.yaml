@@ -1,6 +1,8 @@
 # Installation tokens from a github-sts broker. logbook holds no App key.
 webhook:
   existingSecret: ci-logbook
+storage:
+  existingClaim: ci-logbook
 policy:
   apiVersion: logbook/v1
   kind: CapturePolicy

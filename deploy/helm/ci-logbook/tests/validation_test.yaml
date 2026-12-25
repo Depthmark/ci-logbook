@@ -9,6 +9,9 @@ tests:
   - it: needs the webhook Secret
     set: {webhook.existingSecret: ""}
     asserts: [{failedTemplate: {errorPattern: webhook.existingSecret is required}}]
+  - it: needs a claim to store logs on
+    set: {storage.existingClaim: ""}
+    asserts: [{failedTemplate: {errorPattern: storage.existingClaim is required}}]
   - it: needs a policy
     set: {policy: null}
     asserts: [{failedTemplate: {errorPattern: policy is required}}]

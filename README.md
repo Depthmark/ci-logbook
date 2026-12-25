@@ -2,11 +2,11 @@
 
 Runner-agnostic evidence archive for CI job logs. It records every workflow run, writes selected job logs once to WORM storage on Azure, AWS or GCP with signed manifests, and reconciles the archive against the GitHub audit log.
 
-Status: preview. `logbook` decides which job logs to keep and logs each decision, but stores no log yet.
+Status: preview. `logbook` decides which job logs to keep and stores each one once, on a Kubernetes volume. The cloud sinks, the signed manifests and the reconciliation are not built yet.
 
 ## Deploy
 
-Install it with the [Helm chart](deploy/helm/ci-logbook/README.md), which has the same version as `logbook`.
+Install it with the [Helm chart](deploy/helm/ci-logbook/README.md), which has the same version as `logbook`. It also says how to [read a stored log](deploy/helm/ci-logbook/README.md#read-a-stored-log).
 
 ## Develop
 

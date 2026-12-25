@@ -1,8 +1,6 @@
 # ci-logbook
 
-Deploys [ci-logbook](https://github.com/Depthmark/ci-logbook): it receives GitHub's signed `workflow_job` webhooks and decides, from your capture policy, which job logs to keep.
-
-**Preview:** `logbook` 0.1.0 logs each decision but stores no log yet.
+Deploys [ci-logbook](https://github.com/Depthmark/ci-logbook): it receives GitHub's signed `workflow_job` webhooks, decides from your capture policy which job logs to keep, and stores each one once on a volume.
 
 ## Install
 
@@ -13,10 +11,13 @@ Needs Kubernetes 1.30 or later, and a GitHub App with Actions (read) and Metadat
    kubectl -n ci-logbook create secret generic ci-logbook \
      --from-file=private-key.pem --from-file=webhook-secret
    ```
-2. Write `values.yaml`:
+2. Create a PersistentVolumeClaim for the logs, here `ci-logbook-logs`. The chart never makes or deletes it. Two pods share its volume during an update, so with more than one node use a `ReadWriteMany` volume or one tied to a node. The volume must support hard links, as local disks and NFS do and SMB shares do not.
+3. Write `values.yaml`:
    ```yaml
    webhook:
      existingSecret: ci-logbook
+   storage:
+     existingClaim: ci-logbook-logs
    token:
      source: app
      app:
@@ -31,11 +32,49 @@ Needs Kubernetes 1.30 or later, and a GitHub App with Actions (read) and Metadat
            runner.class: github-hosted
          capture: {mode: raw, class: ops}
    ```
-3. Install the chart:
+4. Install the chart:
    ```bash
    helm install ci-logbook oci://ghcr.io/depthmark/charts/ci-logbook -n ci-logbook -f values.yaml
    ```
-4. Let GitHub reach `POST /webhook`, with `httproute` or your own route, and set that URL on the App.
+5. Let GitHub reach `POST /webhook`, with `httproute` or your own route, and set that URL on the App.
+
+## Read a stored log
+
+Each stored log has a `log stored` line, with its `key` and the SHA-256 of its content, `content_sha256`. The logbook image has no shell, so read the volume from a pod of your own:
+
+1. Start it, as the user that owns the files:
+   ```bash
+   kubectl -n ci-logbook apply -f - <<'EOF'
+   apiVersion: v1
+   kind: Pod
+   metadata: {name: read-logs}
+   spec:
+     automountServiceAccountToken: false
+     securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+     containers:
+       - name: read-logs
+         image: busybox:1.37
+         command: [sleep, "3600"]
+         securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+         volumeMounts: [{name: logs, mountPath: /logs, readOnly: true}]
+     volumes: [{name: logs, persistentVolumeClaim: {claimName: ci-logbook-logs}}]
+   EOF
+   ```
+2. Read a log, or check it against `content_sha256`:
+   ```bash
+   kubectl -n ci-logbook exec read-logs -- gunzip -c "/logs/$KEY"
+   kubectl -n ci-logbook exec read-logs -- sh -c 'gunzip -c "/logs/$1" | sha256sum' sh "$KEY"
+   ```
+3. Delete the pod: `kubectl -n ci-logbook delete pod read-logs`.
+
+When a job has no log, its `log not stored` line says why in `code`:
+
+| Code | Means |
+| --- | --- |
+| `log_missing` | GitHub had no log for 30 minutes after the job ended |
+| `capture_failed` | Another error lasted 30 minutes: `error` names it |
+| `log_too_large` | The log is over 5 GiB |
+| `stopped` | logbook stopped first: redeliver the delivery `delivery_id` from the App's settings |
 
 ## Choose where tokens come from
 
@@ -78,6 +117,7 @@ A pod reads its Secrets when it starts. A change to the values restarts it; a ch
 | podAnnotations | object | `{}` | Pod annotations |
 | podLabels | object | `{}` | Pod labels |
 | podSecurityContext.fsGroup | int | `65532` |  |
+| podSecurityContext.fsGroupChangePolicy | string | `"OnRootMismatch"` |  |
 | podSecurityContext.runAsGroup | int | `65532` |  |
 | podSecurityContext.runAsNonRoot | bool | `true` |  |
 | podSecurityContext.runAsUser | int | `65532` |  |
@@ -97,6 +137,7 @@ A pod reads its Secrets when it starts. A change to the values restarts it; a ch
 | serviceAccount.annotations | object | `{}` | ServiceAccount annotations |
 | serviceAccount.create | bool | `true` | Create a ServiceAccount |
 | serviceAccount.name | string | `""` | ServiceAccount name (defaults to the full name) |
+| storage.existingClaim | string | `""` | Existing PersistentVolumeClaim job logs are stored on. Required. The chart never makes or deletes it, so uninstalling the chart keeps the logs |
 | terminationGracePeriodSeconds | int | `30` | Seconds a stopping pod gets. Keep it over 5 plus `config.server.shutdown_timeout` (15 by default) |
 | token.app.clientId | string | `""` | Client ID. Set this or `id` |
 | token.app.existingSecret | string | `""` | Existing Secret that holds the App's private key. Set this or `keyVault.keyId` |

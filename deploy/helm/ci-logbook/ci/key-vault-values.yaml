@@ -11,6 +11,8 @@ policy:
       match:
         runner.labels: "*"
       capture: {mode: metadata, class: ops}
+storage:
+  existingClaim: ci-logbook
 token:
   source: app
   app:

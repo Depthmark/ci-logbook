@@ -20,6 +20,9 @@ tests:
                 name: arc
             server:
               port: 8080
+            storage:
+              fs:
+                dir: /var/lib/ci-logbook
             token:
               app:
                 id: 6386524
@@ -52,6 +55,9 @@ tests:
               log_level: debug
               port: 8080
               shutdown_timeout: 20s
+            storage:
+              fs:
+                dir: /var/lib/ci-logbook
             token:
               app:
                 client_id: Iv23liEXAMPLE

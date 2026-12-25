@@ -14,8 +14,8 @@ github.com/AzureAD/microsoft-authentication-extensions-for-go/cache v0.1.1 h1:WJ
 github.com/AzureAD/microsoft-authentication-extensions-for-go/cache v0.1.1/go.mod h1:tCcJZ0uHAmvjsVYzEFivsRTN00oz5BEsRgQHu5JZ9WE=
 github.com/AzureAD/microsoft-authentication-library-for-go v1.10.1 h1:0O6j18nQDoIff6/mtosT5LNU2WehEwp+LqfX6699oqY=
 github.com/AzureAD/microsoft-authentication-library-for-go v1.10.1/go.mod h1:xdYAf5bjkOpsd3auA8riiJW4vneBubt9caavL7626jQ=
-github.com/depthmark/go-ghkit v0.3.0 h1:XWj/9Ek+Rm8ZSx3JW3iY+QqFqpQ9DZRXmKO2EzYe/Nk=
-github.com/depthmark/go-ghkit v0.3.0/go.mod h1:orLeRKhmBPlkAwBTK9F3ihrbWX5YkGy2/XhxFxhMqz8=
+github.com/depthmark/go-ghkit v0.3.1 h1:BUqI7LQD0J/WuxkAKAeh6M78Tj5oQRuRbU62avQg9ks=
+github.com/depthmark/go-ghkit v0.3.1/go.mod h1:orLeRKhmBPlkAwBTK9F3ihrbWX5YkGy2/XhxFxhMqz8=
 github.com/depthmark/go-ghkit/azure v0.2.2 h1:mIbep73OOjmUhflG3mNNwreCJmZ08yoAzU1dwlfu4Co=
 github.com/depthmark/go-ghkit/azure v0.2.2/go.mod h1:VDNpBaY7TRFu2LLfwjesF8YTu2dugihtFr6t3XJ0N4o=
 github.com/golang-jwt/jwt/v5 v5.4.0 h1:jJN4zDEjOuLrf58D7fEGYMrWDiGczMt+IavHmCc8lvM=

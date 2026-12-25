@@ -32,6 +32,10 @@ webhook:
 # -- The capture policy, a `logbook/v1` `CapturePolicy` document. Required. A `runner.class` it names is `github-hosted`, `self-hosted`, `unknown`, `none` or one of `config.runner.classes`
 policy: {}
 
+storage:
+  # -- Existing PersistentVolumeClaim job logs are stored on. Required. The chart never makes or deletes it, so uninstalling the chart keeps the logs
+  existingClaim: ""
+
 token:
   # -- Where installation tokens come from: `app` (logbook's own GitHub App) or `sts` (a github-sts broker). Required
   source: ""
@@ -111,6 +115,8 @@ podSecurityContext:
   runAsUser: 65532
   runAsGroup: 65532
   fsGroup: 65532
+  # Without this, each start changes the mode of every stored log.
+  fsGroupChangePolicy: OnRootMismatch
   seccompProfile:
     type: RuntimeDefault
 
