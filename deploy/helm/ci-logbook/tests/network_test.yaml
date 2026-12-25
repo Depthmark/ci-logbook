@@ -1,0 +1,28 @@
+suite: network
+release:
+  name: ci-logbook
+values:
+  - ../ci/app-key-values.yaml
+tests:
+  - it: creates no route and no policy by default
+    templates: [httproute.yaml, networkpolicy.yaml]
+    asserts: [{hasDocuments: {count: 0}}]
+
+  - it: publishes POST /webhook and nothing else
+    template: httproute.yaml
+    set:
+      httproute: {enabled: true, parentRefs: [{name: gateway}], hostnames: [logbook.example.com]}
+    asserts:
+      - equal:
+          path: spec.rules
+          value:
+            - matches: [{method: POST, path: {type: Exact, value: /webhook}}]
+              backendRefs: [{name: ci-logbook, port: 8080}]
+
+  - it: lets only the named peers in, on the webhook port
+    template: networkpolicy.yaml
+    set:
+      networkPolicy: {enabled: true, ingressFrom: [{podSelector: {}}], extraEgress: [{ports: [{port: 8443}]}]}
+    asserts:
+      - equal: {path: spec.ingress, value: [{ports: [{port: http, protocol: TCP}], from: [{podSelector: {}}]}]}
+      - contains: {path: spec.egress, content: {ports: [{port: 8443}]}}

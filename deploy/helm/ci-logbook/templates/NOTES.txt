@@ -1,0 +1,14 @@
+logbook runs as {{ include "ci-logbook.fullname" . }} in {{ .Release.Namespace }}.
+
+This is a preview: logbook {{ .Chart.AppVersion }} decides which job logs to keep, and logs each decision, but stores no log yet.
+
+{{- if .Values.httproute.enabled }}
+
+Set the GitHub App's webhook URL to https://{{ first .Values.httproute.hostnames }}/webhook
+{{- else }}
+
+GitHub must reach POST /webhook on the Service {{ include "ci-logbook.fullname" . }}, port {{ .Values.service.port }}.
+{{- end }}
+
+Follow the decisions:
+  kubectl -n {{ .Release.Namespace }} logs -f deploy/{{ include "ci-logbook.fullname" . }}

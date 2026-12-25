@@ -1,0 +1,90 @@
+suite: deployment
+release:
+  name: ci-logbook
+templates:
+  - configmap.yaml
+  - deployment.yaml
+values:
+  - ../ci/app-key-values.yaml
+tests:
+  - it: runs the released image as a non-root user on a read-only root
+    template: deployment.yaml
+    chart:
+      appVersion: 1.2.3
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].image", value: "ghcr.io/depthmark/ci-logbook:1.2.3"}
+      - equal: {path: spec.template.spec.securityContext.runAsUser, value: 65532}
+      - equal: {path: spec.template.spec.securityContext.runAsNonRoot, value: true}
+      - equal: {path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: false}
+
+  - it: pins the image by digest when one is given
+    template: deployment.yaml
+    set:
+      image.digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/depthmark/ci-logbook@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+  - it: mounts the App key and no ServiceAccount token
+    template: deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: app
+            secret:
+              secretName: ci-logbook
+              defaultMode: 0440
+              items: [{key: private-key.pem, path: private-key.pem}]
+      - notContains: {path: spec.template.spec.volumes, content: {name: token}, any: true}
+
+  - it: mounts a token for Azure and no App key with Key Vault
+    template: deployment.yaml
+    values: [../ci/key-vault-values.yaml]
+    set:
+      token.app.id: 0
+      token.app.existingSecret: ""
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: token
+            projected:
+              defaultMode: 0440
+              sources: [{serviceAccountToken: {path: token, audience: "api://AzureADTokenExchange", expirationSeconds: 3600}}]
+      - notContains: {path: spec.template.spec.volumes, content: {name: app}, any: true}
+
+  - it: mounts a token for github-sts, and never an App key left in the values
+    template: deployment.yaml
+    values: [../ci/github-sts-values.yaml]
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: token
+            projected:
+              defaultMode: 0440
+              sources: [{serviceAccountToken: {path: token, audience: github-sts, expirationSeconds: 3600}}]
+      - notContains: {path: spec.template.spec.volumes, content: {name: app}, any: true}
+      - notContains: {path: "spec.template.spec.containers[0].volumeMounts", content: {name: app}, any: true}
+
+  - it: mounts the next webhook secret during a rotation
+    template: deployment.yaml
+    set:
+      webhook.nextSecretKey: next-webhook-secret
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: webhook
+            secret:
+              secretName: ci-logbook
+              defaultMode: 0440
+              items: [{key: webhook-secret, path: current}, {key: next-webhook-secret, path: next}]
+
+  - it: keeps serving while the Service still sends to a stopping pod
+    template: deployment.yaml
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].lifecycle.preStop.sleep.seconds", value: 5}

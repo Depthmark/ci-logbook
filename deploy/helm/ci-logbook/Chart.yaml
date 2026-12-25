@@ -1,0 +1,17 @@
+apiVersion: v2
+name: ci-logbook
+description: Runner-agnostic evidence archive for CI job logs
+type: application
+# Both are the service's version.
+# x-release-please-start-version
+version: 0.0.0
+appVersion: "0.0.0"
+# x-release-please-end
+# The preStop sleep hook is on by default from 1.30.
+kubeVersion: ">=1.30.0-0"
+home: https://github.com/Depthmark/ci-logbook
+keywords:
+  - audit
+  - evidence
+  - github-actions
+  - logs

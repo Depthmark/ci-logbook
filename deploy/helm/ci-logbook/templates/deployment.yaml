@@ -1,0 +1,119 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ci-logbook.fullname" . }}
+  labels:
+    {{- include "ci-logbook.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "ci-logbook.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        # logbook reads its files at startup only.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "ci-logbook.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "ci-logbook.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: logbook
+          image: {{ include "ci-logbook.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - -config=/etc/ci-logbook/config/config.yaml
+          ports:
+            - name: http
+              containerPort: 8080
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          # logbook signs once before it listens, which may take 30 seconds
+          # with a remote key.
+          startupProbe:
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+          lifecycle:
+            # logbook refuses connections as soon as it is told to stop, while
+            # the Service may still send some for a moment.
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/ci-logbook/config, readOnly: true}
+            - {name: webhook, mountPath: /etc/ci-logbook/webhook, readOnly: true}
+            {{- if and (eq .Values.token.source "app") .Values.token.app.existingSecret }}
+            - {name: app, mountPath: /etc/ci-logbook/app, readOnly: true}
+            {{- end }}
+            {{- if include "ci-logbook.tokenAudience" . }}
+            - {name: token, mountPath: /var/run/secrets/ci-logbook, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "ci-logbook.fullname" . }}
+        # 0440: the kubelet gives these files to root and fsGroup.
+        - name: webhook
+          secret:
+            secretName: {{ .Values.webhook.existingSecret }}
+            defaultMode: 0440
+            items:
+              - {key: {{ .Values.webhook.secretKey | quote }}, path: current}
+              {{- with .Values.webhook.nextSecretKey }}
+              - {key: {{ . | quote }}, path: next}
+              {{- end }}
+        {{- if and (eq .Values.token.source "app") .Values.token.app.existingSecret }}
+        - name: app
+          secret:
+            secretName: {{ .Values.token.app.existingSecret }}
+            defaultMode: 0440
+            items:
+              - {key: {{ .Values.token.app.secretKey | quote }}, path: private-key.pem}
+        {{- end }}
+        {{- with include "ci-logbook.tokenAudience" . }}
+        - name: token
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: {{ . | quote }}
+                  expirationSeconds: 3600
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

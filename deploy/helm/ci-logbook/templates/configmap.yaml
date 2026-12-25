@@ -1,0 +1,12 @@
+{{- include "ci-logbook.validate" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ci-logbook.fullname" . }}
+  labels:
+    {{- include "ci-logbook.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    {{- include "ci-logbook.config" . | nindent 4 }}
+  policy.yaml: |
+    {{- toYaml .Values.policy | nindent 4 }}

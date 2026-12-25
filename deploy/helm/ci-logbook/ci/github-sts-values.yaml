@@ -1,0 +1,16 @@
+# Installation tokens from a github-sts broker. logbook holds no App key.
+webhook:
+  existingSecret: ci-logbook
+policy:
+  apiVersion: logbook/v1
+  kind: CapturePolicy
+  rules:
+    - name: self-hosted-raw
+      match:
+        runner.class: self-hosted
+      capture: {mode: raw, class: ops}
+token:
+  source: sts
+  sts:
+    url: https://github-sts.example.com
+    identity: ci-logbook

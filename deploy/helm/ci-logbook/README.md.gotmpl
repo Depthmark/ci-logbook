@@ -1,0 +1,56 @@
+# ci-logbook
+
+Deploys [ci-logbook](https://github.com/Depthmark/ci-logbook): it receives GitHub's signed `workflow_job` webhooks and decides, from your capture policy, which job logs to keep.
+
+**Preview:** `logbook` 0.1.0 logs each decision but stores no log yet.
+
+## Install
+
+Needs Kubernetes 1.30 or later, and a GitHub App with Actions (read) and Metadata (read), subscribed to `workflow_job`.
+
+1. Put the App's private key and its webhook secret in a Secret. The chart never holds either one:
+   ```bash
+   kubectl -n ci-logbook create secret generic ci-logbook \
+     --from-file=private-key.pem --from-file=webhook-secret
+   ```
+2. Write `values.yaml`:
+   ```yaml
+   webhook:
+     existingSecret: ci-logbook
+   token:
+     source: app
+     app:
+       id: 123456
+       existingSecret: ci-logbook
+   policy:
+     apiVersion: logbook/v1
+     kind: CapturePolicy
+     rules:
+       - name: hosted-raw
+         match:
+           runner.class: github-hosted
+         capture: {mode: raw, class: ops}
+   ```
+3. Install the chart:
+   ```bash
+   helm install ci-logbook oci://ghcr.io/depthmark/charts/ci-logbook -n ci-logbook -f values.yaml
+   ```
+4. Let GitHub reach `POST /webhook`, with `httproute` or your own route, and set that URL on the App.
+
+## Choose where tokens come from
+
+| Source | Set | logbook holds |
+| --- | --- | --- |
+| The App's key in a Secret | `token.source: app`, `token.app.existingSecret` | The key |
+| The App's key in Azure Key Vault | `token.source: app`, `token.app.keyVault` | Nothing: it asks Key Vault to sign, as the pod's ServiceAccount |
+| A github-sts broker | `token.source: sts`, `token.sts` | Nothing: it exchanges the pod's ServiceAccount token |
+
+## Rotate the webhook secret
+
+1. Add the new secret to the same Secret, under another key, and set `webhook.nextSecretKey` to that key. Both secrets are now accepted.
+2. Change the secret on the GitHub App.
+3. Set `webhook.secretKey` to the new key, clear `webhook.nextSecretKey`, then remove the old key.
+
+A pod reads its Secrets when it starts. A change to the values restarts it; a change to a Secret alone does not.
+
+{{ template "chart.valuesSection" . }}

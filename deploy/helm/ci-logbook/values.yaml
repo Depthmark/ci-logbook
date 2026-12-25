@@ -1,0 +1,137 @@
+# -- Replaces the chart name in resource names
+nameOverride: ""
+# -- Replaces the full resource name
+fullnameOverride: ""
+
+# -- Number of pods. Each keeps its own queue, in memory
+replicaCount: 1
+
+image:
+  # -- Image registry
+  registry: ghcr.io
+  # -- Image repository
+  repository: depthmark/ci-logbook
+  # -- Image tag (defaults to the chart's appVersion)
+  tag: ""
+  # -- Image digest (`sha256:...`). When set, it replaces the tag
+  digest: ""
+  # -- Image pull policy
+  pullPolicy: IfNotPresent
+
+# -- Image pull secrets for a private registry
+imagePullSecrets: []
+
+webhook:
+  # -- Existing Secret that holds the webhook secret GitHub signs deliveries with. Required
+  existingSecret: ""
+  # -- Key of the webhook secret in that Secret
+  secretKey: webhook-secret
+  # -- Key of the secret that replaces it, in the same Secret. Set it during a rotation only: both are then accepted
+  nextSecretKey: ""
+
+# -- The capture policy, a `logbook/v1` `CapturePolicy` document. Required. A `runner.class` it names is `github-hosted`, `self-hosted`, `unknown`, `none` or one of `config.runner.classes`
+policy: {}
+
+token:
+  # -- Where installation tokens come from: `app` (logbook's own GitHub App) or `sts` (a github-sts broker). Required
+  source: ""
+  app:
+    # -- App ID. Set this or `clientId`
+    id: 0
+    # -- Client ID. Set this or `id`
+    clientId: ""
+    # -- Existing Secret that holds the App's private key. Set this or `keyVault.keyId`
+    existingSecret: ""
+    # -- Key of the PEM in that Secret
+    secretKey: private-key.pem
+    keyVault:
+      # -- URL of the App's key in Azure Key Vault, which signs without giving the key out
+      keyId: ""
+      # -- Client ID of the managed identity that may sign with it
+      clientId: ""
+      # -- Microsoft Entra tenant ID of that identity
+      tenantId: ""
+  sts:
+    # -- github-sts URL, `https` only
+    url: ""
+    # -- Trust policy github-sts selects
+    identity: ""
+    # -- GitHub App github-sts uses. Leave empty when it has only one
+    app: ""
+    # -- Audience of the ServiceAccount token shown to github-sts
+    audience: github-sts
+
+# -- Other `logbook` settings, written as in its own configuration file: `server.log_level`, `server.shutdown_timeout`, `webhook.max_body_bytes`, `queue.capacity`, `github.api_url` and `runner.classes`
+config: {}
+
+serviceAccount:
+  # -- Create a ServiceAccount
+  create: true
+  # -- ServiceAccount name (defaults to the full name)
+  name: ""
+  # -- ServiceAccount annotations
+  annotations: {}
+
+service:
+  # -- Service type
+  type: ClusterIP
+  # -- Service port
+  port: 8080
+  # -- Service annotations
+  annotations: {}
+
+httproute:
+  # -- Create an HTTPRoute that publishes `POST /webhook`, and nothing else
+  enabled: false
+  # -- Gateways the route attaches to. Required when enabled
+  parentRefs: []
+  # -- Hostnames the route answers on. Required when enabled
+  hostnames: []
+  # -- HTTPRoute annotations
+  annotations: {}
+
+networkPolicy:
+  # -- Create a NetworkPolicy: in on the webhook port, out to DNS and port 443
+  enabled: false
+  # -- Peers that may reach the webhook port. Empty lets every peer in
+  ingressFrom: []
+  # -- Egress rules added to DNS and port 443
+  extraEgress: []
+
+# -- Pod annotations
+podAnnotations: {}
+# -- Pod labels
+podLabels: {}
+
+# -- Seconds a stopping pod gets. Keep it over 5 plus `config.server.shutdown_timeout` (15 by default)
+terminationGracePeriodSeconds: 30
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    cpu: 500m
+    memory: 128Mi
+
+# -- Node selector
+nodeSelector: {}
+# -- Tolerations
+tolerations: []
+# -- Affinity rules
+affinity: {}
