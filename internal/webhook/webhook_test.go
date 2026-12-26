@@ -314,6 +314,19 @@ func TestWebhook_AlertFieldsItCannotUseAreDropped(t *testing.T) {
 	}
 }
 
+func TestWebhook_ATraceparentIsIgnored(t *testing.T) {
+	const theirs = "4bf92f3577b34da6a3ce929d0e0e4736"
+	f := newFixture(t, &fakeQueue{})
+	req := signed("workflow_job", completedPayload(t, nil), currentSecret)
+	req.headers["Traceparent"] = "00-" + theirs + "-00f067aa0ba902b7-01"
+	if res := serve(t, f.handler, req); res.status != http.StatusAccepted || res.body["trace_id"] == theirs {
+		t.Errorf("got %d %v, want 202 and a trace_id of logbook's own", res.status, res.body)
+	}
+	if got := f.queue.queued()[0].TraceID; got == theirs || got == "" {
+		t.Errorf("got trace ID %q on the job, want logbook's own", got)
+	}
+}
+
 func TestWebhook_RefusesBeforeReadingThePayload(t *testing.T) {
 	body := completedPayload(t, nil)
 	oversize := append(bytes.Repeat([]byte(" "), maxBodyBytes), body...)
