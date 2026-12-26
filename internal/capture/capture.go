@@ -6,8 +6,8 @@
 //
 // Every job it takes ends in one log line: "log stored", "log already
 // stored", or "log not stored" with a code. Each scanner then adds one: "log
-// scanned", or "log not scanned" with a status. No scan delays or undoes the
-// storage of a log.
+// scanned", or "log not scanned" with a status, and an alert.Alerter tells who
+// must know. No scan or alert delays or undoes the storage of a log.
 package capture
 
 import (
@@ -75,12 +75,18 @@ type Scanner interface {
 	Scan(wait, ctx context.Context, key string) (scan.Report, error)
 }
 
+// Alerter is the part of alert.Alerter a Worker uses.
+type Alerter interface {
+	Alert(ctx context.Context, j queue.Job, report scan.Report)
+}
+
 // Config is what New needs. LogTransport alone is optional.
 type Config struct {
 	Queue  Dequeuer
 	Tokens Transporter
 	Sink   sink.Sink
 	Scans  Scanner
+	Alerts Alerter
 	// APIURL is the GitHub REST API. Its host names the source in each key.
 	APIURL string
 	// StopTimeout is how long Run lets the downloads and the scan under way
@@ -98,6 +104,7 @@ type Worker struct {
 	tokens      Transporter
 	sink        sink.Sink
 	scans       Scanner
+	alerts      Alerter
 	apiURL      string
 	source      string
 	stopTimeout time.Duration
@@ -121,6 +128,8 @@ func New(cfg Config) (*Worker, error) {
 		return nil, fmt.Errorf("%w: the sink is nil", ErrInvalidConfig)
 	case cfg.Scans == nil:
 		return nil, fmt.Errorf("%w: the scanner pool is nil", ErrInvalidConfig)
+	case cfg.Alerts == nil:
+		return nil, fmt.Errorf("%w: the alerter is nil", ErrInvalidConfig)
 	case cfg.Logger == nil:
 		return nil, fmt.Errorf("%w: the logger is nil", ErrInvalidConfig)
 	case cfg.StopTimeout <= 0:
@@ -135,6 +144,7 @@ func New(cfg Config) (*Worker, error) {
 		tokens:      cfg.Tokens,
 		sink:        cfg.Sink,
 		scans:       cfg.Scans,
+		alerts:      cfg.Alerts,
 		apiURL:      cfg.APIURL,
 		source:      source,
 		stopTimeout: cfg.StopTimeout,
@@ -242,9 +252,9 @@ func (w *Worker) capture(ctx, work context.Context, j queue.Job) *task {
 	}
 }
 
-// scan has the scanners read t's stored log, and logs what each said. A log
-// already stored is scanned again: its delivery came back, perhaps because
-// logbook stopped before the first scan.
+// scan has the scanners read t's stored log, logs what each said, and passes it
+// on to the alerter. A log already stored is scanned again: its delivery came
+// back, perhaps because logbook stopped before the first scan.
 func (w *Worker) scan(ctx, work context.Context, t *task) {
 	report, err := w.scans.Scan(ctx, work, t.key)
 	for _, r := range report.Results {
@@ -261,4 +271,5 @@ func (w *Worker) scan(ctx, work context.Context, t *task) {
 	if err != nil {
 		t.log.Error("scan files not removed", "error", err)
 	}
+	w.alerts.Alert(work, t.Job, report)
 }

@@ -54,6 +54,29 @@ type Settings struct {
 	Token   TokenConfig   `yaml:"token"`
 	Storage StorageConfig `yaml:"storage"`
 	Scan    ScanConfig    `yaml:"scan"`
+	Alert   AlertConfig   `yaml:"alert"`
+	Metrics MetricsConfig `yaml:"metrics"`
+}
+
+// MetricsConfig is the GET /metrics listener, apart from the server's so that
+// a route to the webhook never exposes it.
+type MetricsConfig struct {
+	Port int `yaml:"port"`
+}
+
+// AlertConfig is who learns of a secret found in a job log, beside the
+// operator, who always does.
+type AlertConfig struct {
+	CheckRun CheckRunConfig `yaml:"check_run"`
+}
+
+// CheckRunConfig is the check run a job with a finding gets. It is off by
+// default, since it needs checks: write.
+type CheckRunConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// STSIdentity is the github-sts trust policy that allows checks: write.
+	// Required with token.source sts, and apart from token.sts.identity.
+	STSIdentity string `yaml:"sts_identity"`
 }
 
 // ScanConfig is the secret scanners that read each stored log. The list is
@@ -191,6 +214,7 @@ func defaults() *Settings {
 		Queue:   QueueConfig{Capacity: 10_000},
 		GitHub:  GitHubConfig{APIURL: "https://api.github.com"},
 		Scan:    ScanConfig{Timeout: 10 * time.Minute},
+		Metrics: MetricsConfig{Port: 9090},
 	}
 }
 
@@ -242,6 +266,7 @@ func applyEnv(cfg *Settings) error {
 		{"LOGBOOK_TOKEN_STS_TOKEN_FILE", &cfg.Token.STS.TokenFile},
 		{"LOGBOOK_STORAGE_FS_DIR", &cfg.Storage.FS.Dir},
 		{"LOGBOOK_SCAN_SPOOL_DIR", &cfg.Scan.SpoolDir},
+		{"LOGBOOK_ALERT_CHECK_RUN_STS_IDENTITY", &cfg.Alert.CheckRun.STSIdentity},
 	}
 	for _, s := range strs {
 		if v := os.Getenv(s.name); v != "" {
@@ -265,6 +290,16 @@ func applyEnv(cfg *Settings) error {
 	}
 	if err := envInt("LOGBOOK_QUEUE_CAPACITY", &cfg.Queue.Capacity); err != nil {
 		return err
+	}
+	if err := envInt("LOGBOOK_METRICS_PORT", &cfg.Metrics.Port); err != nil {
+		return err
+	}
+	if v := os.Getenv("LOGBOOK_ALERT_CHECK_RUN_ENABLED"); v != "" {
+		enabled, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("%w: LOGBOOK_ALERT_CHECK_RUN_ENABLED must be true or false (got %q)", ErrInvalid, v)
+		}
+		cfg.Alert.CheckRun.Enabled = enabled
 	}
 	if v := os.Getenv("LOGBOOK_WEBHOOK_MAX_BODY_BYTES"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -313,6 +348,8 @@ func (s *Settings) Validate() error {
 	switch {
 	case s.Server.Port < 1 || s.Server.Port > 65535:
 		return invalid("server.port must be between 1 and 65535 (got %d)", s.Server.Port)
+	case s.Metrics.Port < 1 || s.Metrics.Port > 65535 || s.Metrics.Port == s.Server.Port:
+		return invalid("metrics.port must be between 1 and 65535, and not server.port (got %d)", s.Metrics.Port)
 	case !validLogLevel(s.Server.LogLevel):
 		return invalid(`server.log_level must be "debug", "info", "warn" or "error" (got %q)`, s.Server.LogLevel)
 	case s.Server.ShutdownTimeout < time.Second || s.Server.ShutdownTimeout > maxShutdownTimeout:
@@ -339,7 +376,14 @@ func (s *Settings) Validate() error {
 	if s.GitHub.APIURL == "" {
 		return invalid("github.api_url is required")
 	}
-	return s.Token.validate()
+	if err := s.Token.validate(); err != nil {
+		return err
+	}
+	if checks := s.Alert.CheckRun; checks.Enabled && s.Token.Source == TokenSourceSTS &&
+		(checks.STSIdentity == "" || checks.STSIdentity == s.Token.STS.Identity) {
+		return invalid("alert.check_run.sts_identity is required with token.source sts, and must differ from token.sts.identity: what reads the logs must not write (got %q)", checks.STSIdentity)
+	}
+	return nil
 }
 
 // validate checks the chosen source's settings. go-ghkit, go-ghkit/azure

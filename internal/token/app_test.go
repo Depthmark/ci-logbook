@@ -31,7 +31,7 @@ func newApp(t *testing.T, baseURL string, signer ghkit.Signer) *ghkit.App {
 
 func TestAppSource_OneTokenPerInstallation(t *testing.T) {
 	gh := newFakeGitHub(t)
-	src, err := NewAppSource(newApp(t, gh.server.URL, nil), nil)
+	src, err := NewAppSource(newApp(t, gh.server.URL, nil), ReadLogs, nil)
 	if err != nil {
 		t.Fatalf("NewAppSource: %v", err)
 	}
@@ -57,9 +57,38 @@ func TestAppSource_OneTokenPerInstallation(t *testing.T) {
 	}
 }
 
+func TestAppSource_AWritingTokenIsForOneRepository(t *testing.T) {
+	gh := newFakeGitHub(t)
+	gh.granted = map[string]string{"checks": "write", "metadata": "read"}
+	src, err := NewAppSource(newApp(t, gh.server.URL, nil), WriteChecks, nil)
+	if err != nil {
+		t.Fatalf("NewAppSource: %v", err)
+	}
+	for _, repo := range []string{"octo-repo", "other-repo", "octo-repo"} {
+		rt, err := src.Transport(Target{InstallationID: 42, Owner: "octo-org", Repo: repo})
+		if err != nil {
+			t.Fatalf("Transport(%s): %v", repo, err)
+		}
+		resp, err := (&http.Client{Transport: rt}).Get(gh.server.URL + "/anything")
+		if err != nil {
+			t.Fatalf("GET for %s: %v", repo, err)
+		}
+		_ = resp.Body.Close()
+	}
+	if len(gh.bodies) != 2 {
+		t.Fatalf("got %d exchanges for two repositories, want 2", len(gh.bodies))
+	}
+	for i, repo := range []string{"octo-repo", "other-repo"} {
+		want := map[string]any{"permissions": map[string]any{"checks": "write"}, "repositories": []any{repo}}
+		if !reflect.DeepEqual(gh.bodies[i], want) {
+			t.Errorf("got request %v, want %v", gh.bodies[i], want)
+		}
+	}
+}
+
 func TestAppSource_TransportCarriesToken(t *testing.T) {
 	gh := newFakeGitHub(t)
-	src, err := NewAppSource(newApp(t, gh.server.URL, nil), nil)
+	src, err := NewAppSource(newApp(t, gh.server.URL, nil), ReadLogs, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +156,7 @@ func TestAppSource_RefusalsReturnNoToken(t *testing.T) {
 				gh.granted = tt.granted
 			}
 			gh.mu.Unlock()
-			src, err := NewAppSource(newApp(t, gh.server.URL, tt.signer), nil)
+			src, err := NewAppSource(newApp(t, gh.server.URL, tt.signer), ReadLogs, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -144,7 +173,7 @@ func TestAppSource_RefusalsReturnNoToken(t *testing.T) {
 
 func TestAppSource_InvalidTarget(t *testing.T) {
 	gh := newFakeGitHub(t)
-	src, err := NewAppSource(newApp(t, gh.server.URL, nil), nil)
+	src, err := NewAppSource(newApp(t, gh.server.URL, nil), ReadLogs, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +192,10 @@ func TestAppSource_InvalidTarget(t *testing.T) {
 	if gh.exchanges.Load() != 0 {
 		t.Fatal("an invalid target reached GitHub")
 	}
-	if _, err := NewAppSource(nil, nil); !errors.Is(err, ErrInvalidConfig) {
+	if _, err := NewAppSource(nil, ReadLogs, nil); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("NewAppSource(nil): got %v, want ErrInvalidConfig", err)
+	}
+	if _, err := NewAppSource(newApp(t, "https://api.github.com", nil), Permission{}, nil); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("without a permission: got %v, want ErrInvalidConfig", err)
 	}
 }

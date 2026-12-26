@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/depthmark/ci-logbook/internal/queue"
 	"github.com/depthmark/ci-logbook/internal/scan"
 	"github.com/depthmark/ci-logbook/internal/sink"
 )
@@ -374,6 +376,13 @@ func TestRun_StopFinishesADownloadOrNamesTheJob(t *testing.T) {
 	}
 }
 
+// alertLog records what it is told.
+type alertLog struct{ got []string }
+
+func (a *alertLog) Alert(_ context.Context, j queue.Job, report scan.Report) {
+	a.got = append(a.got, fmt.Sprintf("%d %s", j.JobID, report.Object))
+}
+
 func TestRun_EachStoredLogIsScannedAndEachScannerLogged(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := &fakeGitHub{}
@@ -397,6 +406,8 @@ func TestRun_EachStoredLogIsScannedAndEachScannerLogged(t *testing.T) {
 				{Scanner: "slow", Version: "2.0", Image: "slow@sha256:2", Status: scan.StatusTimeout, Err: errors.New("no answer")},
 			}}, errors.New("a file is left")
 		})
+		alerts := &alertLog{}
+		f.worker.alerts = alerts
 		defer f.start(t)()
 		f.enqueue(t, job(44), job(45))
 		synctest.Wait()
@@ -418,6 +429,9 @@ func TestRun_EachStoredLogIsScannedAndEachScannerLogged(t *testing.T) {
 		}
 		if got := f.objects(t); !slices.Equal(got, []string{keyFor(44)}) {
 			t.Errorf("got files %v, want the raw log whatever the scan said", got)
+		}
+		if want := []string{"44 " + keyFor(44), "44 " + keyFor(44)}; !slices.Equal(alerts.got, want) {
+			t.Errorf("got alerts about %v, want %v", alerts.got, want)
 		}
 	})
 }
@@ -499,7 +513,7 @@ func TestSourceOf(t *testing.T) {
 
 func TestNew_RefusesAnIncompleteConfig(t *testing.T) {
 	f := inMemory(t, &fakeGitHub{})
-	good := Config{Queue: f.queue, Tokens: tokens{}, Sink: f.worker.sink, Scans: fakeScans(nil), APIURL: "https://api.github.com", StopTimeout: time.Second, Logger: f.worker.logger}
+	good := Config{Queue: f.queue, Tokens: tokens{}, Sink: f.worker.sink, Scans: fakeScans(nil), Alerts: noAlert{}, APIURL: "https://api.github.com", StopTimeout: time.Second, Logger: f.worker.logger}
 	if _, err := New(good); err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -508,6 +522,7 @@ func TestNew_RefusesAnIncompleteConfig(t *testing.T) {
 		"tokens":       func(c *Config) { c.Tokens = nil },
 		"sink":         func(c *Config) { c.Sink = nil },
 		"scanners":     func(c *Config) { c.Scans = nil },
+		"alerter":      func(c *Config) { c.Alerts = nil },
 		"logger":       func(c *Config) { c.Logger = nil },
 		"API URL":      func(c *Config) { c.APIURL = "" },
 		"stop timeout": func(c *Config) { c.StopTimeout = 0 },

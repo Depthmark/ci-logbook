@@ -41,6 +41,14 @@ type Job struct {
 	RunID      int64
 	RunAttempt int64
 	JobID      int64
+	// HeadSHA is the commit the job ran on, JobName and JobURL what GitHub
+	// shows for the job, and Visibility the repository's: public, private or
+	// internal. Each is empty when the delivery has no usable one. They are
+	// for alerts: no capture depends on them.
+	HeadSHA    string
+	JobName    string
+	JobURL     string
+	Visibility string
 	// RunnerClass is the class runner.Classifier gave the job's runner.
 	RunnerClass string
 	// Mode, Class, Rules, Rule and PolicySHA256 are the policy.Decision.

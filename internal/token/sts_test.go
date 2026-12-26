@@ -84,13 +84,14 @@ func writeSubject(t *testing.T, content string) string {
 func newSTS(t *testing.T, stsURL, apiURL string, now func() time.Time) *STSSource {
 	t.Helper()
 	src, err := NewSTSSource(STSConfig{
-		URL:       stsURL,
-		Identity:  "capture",
-		App:       "logbook",
-		TokenFile: writeSubject(t, subjectToken+"\n"),
-		APIURL:    apiURL,
-		Client:    &http.Client{Timeout: 5 * time.Second},
-		Now:       now,
+		URL:        stsURL,
+		Identity:   "capture",
+		Permission: ReadLogs,
+		App:        "logbook",
+		TokenFile:  writeSubject(t, subjectToken+"\n"),
+		APIURL:     apiURL,
+		Client:     &http.Client{Timeout: 5 * time.Second},
+		Now:        now,
 	})
 	if err != nil {
 		t.Fatalf("NewSTSSource: %v", err)
@@ -116,6 +117,26 @@ func TestSTSSource_Exchange(t *testing.T) {
 	}
 	if got, want := sts.queries[0], "app=logbook&identity=capture&permission=actions%3Aread&scope=octo-org%2Focto-repo"; got != want {
 		t.Fatalf("got query %q, want %q", got, want)
+	}
+}
+
+func TestSTSSource_AWritingTokenAsksForChecksOnly(t *testing.T) {
+	sts := newFakeSTS(t, granted(map[string]string{"checks": "write", "metadata": "read"}, 3600))
+	src, err := NewSTSSource(STSConfig{URL: sts.server.URL, Identity: "alert", Permission: WriteChecks, TokenFile: writeSubject(t, subjectToken),
+		APIURL: "https://api.github.com", Client: &http.Client{Timeout: 5 * time.Second}})
+	if err != nil {
+		t.Fatalf("NewSTSSource: %v", err)
+	}
+	if _, err := src.Token(t.Context(), target); err != nil {
+		t.Fatalf("Token: %v", err)
+	}
+	if got, want := sts.queries[0], "identity=alert&permission=checks%3Awrite&scope=octo-org%2Focto-repo"; got != want {
+		t.Errorf("got query %q, want %q", got, want)
+	}
+	// A policy that also lets it read logs is refused.
+	sts.answer = granted(map[string]string{"checks": "write", "actions": "read"}, 3600)
+	if _, err := src.Token(t.Context(), Target{InstallationID: 42, Owner: "octo-org", Repo: "other"}); !errors.Is(err, ErrWiderGrant) {
+		t.Errorf("a wider grant: got %v, want ErrWiderGrant", err)
 	}
 }
 
@@ -301,7 +322,7 @@ func TestSTSSource_SubjectTokenRefused(t *testing.T) {
 		"too big": writeSubject(t, strings.Repeat("x", maxSubjectTokenBytes+1)),
 	} {
 		t.Run(name, func(t *testing.T) {
-			src, err := NewSTSSource(STSConfig{URL: sts.server.URL, Identity: "capture", TokenFile: path,
+			src, err := NewSTSSource(STSConfig{URL: sts.server.URL, Identity: "capture", Permission: ReadLogs, TokenFile: path,
 				APIURL: "https://api.github.com", Client: &http.Client{Timeout: time.Second}})
 			if err != nil {
 				t.Fatal(err)
@@ -317,7 +338,7 @@ func TestSTSSource_SubjectTokenRefused(t *testing.T) {
 }
 
 func TestNewSTSSource_Rejected(t *testing.T) {
-	good := STSConfig{URL: "https://sts.example.com", Identity: "capture", TokenFile: "/t", APIURL: "https://api.github.com", Client: &http.Client{Timeout: time.Second}}
+	good := STSConfig{URL: "https://sts.example.com", Identity: "capture", Permission: ReadLogs, TokenFile: "/t", APIURL: "https://api.github.com", Client: &http.Client{Timeout: time.Second}}
 	tests := []struct {
 		name string
 		edit func(*STSConfig)
@@ -325,6 +346,7 @@ func TestNewSTSSource_Rejected(t *testing.T) {
 		{name: "plain http on a network host", edit: func(c *STSConfig) { c.URL = "http://sts.example.com" }},
 		{name: "URL with a query", edit: func(c *STSConfig) { c.URL = "https://sts.example.com/?x=1" }},
 		{name: "URL with user info", edit: func(c *STSConfig) { c.URL = "https://u:p@sts.example.com" }},
+		{name: "no permission", edit: func(c *STSConfig) { c.Permission = Permission{} }},
 		{name: "no URL", edit: func(c *STSConfig) { c.URL = "" }},
 		{name: "API over http", edit: func(c *STSConfig) { c.APIURL = "http://api.github.com" }},
 		{name: "identity with a slash", edit: func(c *STSConfig) { c.Identity = "a/b" }},

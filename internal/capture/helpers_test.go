@@ -168,6 +168,11 @@ func (f fakeScans) Scan(wait, ctx context.Context, key string) (scan.Report, err
 	return f(wait, ctx, key)
 }
 
+// noAlert is an alerter nobody listens to.
+type noAlert struct{}
+
+func (noAlert) Alert(context.Context, queue.Job, scan.Report) {}
+
 type fixture struct {
 	worker *Worker
 	queue  *queue.Memory
@@ -189,7 +194,7 @@ func newFixture(t *testing.T, api, logHost http.RoundTripper) *fixture {
 		t.Fatal(err)
 	}
 	f.worker, err = New(Config{
-		Queue: f.queue, Tokens: tokens{api}, Sink: store, Scans: fakeScans(nil),
+		Queue: f.queue, Tokens: tokens{api}, Sink: store, Scans: fakeScans(nil), Alerts: noAlert{},
 		APIURL: "https://api.github.com", StopTimeout: 10 * time.Second,
 		Logger:       slog.New(slog.NewJSONHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		LogTransport: logHost,

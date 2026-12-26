@@ -155,6 +155,44 @@ func TestLoad_Scanners(t *testing.T) {
 	}
 }
 
+func TestLoad_AlertsAndMetrics(t *testing.T) {
+	cfg, err := Load(writeFile(t, "logbook.yaml", minimal))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Alert.CheckRun.Enabled || cfg.Metrics.Port != 9090 {
+		t.Errorf("defaults: got %+v %+v, want check runs off and port 9090", cfg.Alert, cfg.Metrics)
+	}
+	tests := []struct {
+		name string
+		file string
+		env  map[string]string
+		want string // empty: it loads
+	}{
+		{name: "a second identity", file: "alert:\n  check_run:\n    enabled: true\n    sts_identity: alert\n"},
+		{name: "both from the environment", env: map[string]string{"LOGBOOK_ALERT_CHECK_RUN_ENABLED": "true", "LOGBOOK_ALERT_CHECK_RUN_STS_IDENTITY": "alert"}},
+		{name: "no second identity", file: "alert:\n  check_run:\n    enabled: true\n", want: "alert.check_run.sts_identity is required"},
+		{name: "the identity that reads logs", file: "alert:\n  check_run:\n    enabled: true\n    sts_identity: capture\n", want: `must differ from token.sts.identity`},
+		{name: "enabled is no boolean", env: map[string]string{"LOGBOOK_ALERT_CHECK_RUN_ENABLED": "maybe"}, want: "must be true or false"},
+		{name: "the server's port", file: "metrics:\n  port: 8080\n", want: "metrics.port must be between 1 and 65535, and not server.port (got 8080)"},
+		{name: "no port", env: map[string]string{"LOGBOOK_METRICS_PORT": "0"}, want: "(got 0)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
+			cfg, err := Load(writeFile(t, "logbook.yaml", minimal+tt.file))
+			switch {
+			case tt.want == "" && (err != nil || !cfg.Alert.CheckRun.Enabled || cfg.Alert.CheckRun.STSIdentity != "alert"):
+				t.Fatalf("got %+v, %v, want check runs on as alert", cfg, err)
+			case tt.want != "" && (!errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), tt.want)):
+				t.Fatalf("got %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestLoad_MissingFile(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
 		t.Fatal("got no error, want one")

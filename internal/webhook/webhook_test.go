@@ -245,6 +245,8 @@ func TestWebhook_QueuesCompletedJob(t *testing.T) {
 			want := queue.Job{
 				DeliveryID: deliveryID, InstallationID: 61234567, OwnerID: 38302899, RepoID: 186853002,
 				Owner: "octo-org", Repo: "octo-repo", RunID: 9876543210, RunAttempt: 1, JobID: 30004,
+				HeadSHA: "3484a3fb816e0859fd6e1cea078d76385ff50625", JobName: "build", Visibility: "private",
+				JobURL:      "https://github.com/octo-org/octo-repo/actions/runs/9876543210/job/30004",
 				RunnerClass: "arc", Mode: "raw", Class: "ops", Rules: []string{"arc-raw", "default"}, Rule: "arc-raw",
 				PolicySHA256: f.policy.SHA256(),
 			}
@@ -264,6 +266,41 @@ func TestWebhook_QueuesCompletedJob(t *testing.T) {
 			}
 			if rules, _ := line["rules"].([]any); len(rules) != 2 || rules[0] != "arc-raw" {
 				t.Errorf("log rules: got %v, want [arc-raw default]", line["rules"])
+			}
+		})
+	}
+}
+
+func TestWebhook_AlertFieldsItCannotUseAreDropped(t *testing.T) {
+	job := func(field string, value any) func(map[string]any) {
+		return func(p map[string]any) { p["workflow_job"].(map[string]any)[field] = value }
+	}
+	repo := func(field string, value any) func(map[string]any) {
+		return func(p map[string]any) { p["repository"].(map[string]any)[field] = value }
+	}
+	tests := []struct {
+		name   string
+		change func(map[string]any)
+		get    func(queue.Job) string
+		want   string
+	}{
+		{name: "a SHA-256 commit", change: job("head_sha", strings.Repeat("a", 64)), get: func(j queue.Job) string { return j.HeadSHA }, want: strings.Repeat("a", 64)},
+		{name: "a commit that is a path", change: job("head_sha", "../../x"), get: func(j queue.Job) string { return j.HeadSHA }},
+		{name: "a long job name", change: job("name", strings.Repeat("é", 200)), get: func(j queue.Job) string { return j.JobName }, want: strings.Repeat("é", 50)},
+		{name: "a link that is not https", change: job("html_url", "javascript:alert(1)"), get: func(j queue.Job) string { return j.JobURL }},
+		{name: "a link that closes its Markdown", change: job("html_url", "https://github.com/x) [y](https://evil.example.com"), get: func(j queue.Job) string { return j.JobURL }},
+		{name: "a public repository", change: repo("visibility", "public"), get: func(j queue.Job) string { return j.Visibility }, want: "public"},
+		{name: "a visibility nobody knows", change: repo("visibility", "secret"), get: func(j queue.Job) string { return j.Visibility }},
+		{name: "no visibility", change: func(p map[string]any) { delete(p["repository"].(map[string]any), "visibility") }, get: func(j queue.Job) string { return j.Visibility }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, &fakeQueue{})
+			if res := serve(t, f.handler, signed("workflow_job", completedPayload(t, tt.change), currentSecret)); res.status != http.StatusAccepted {
+				t.Fatalf("got %d, want 202: the job's log is still captured", res.status)
+			}
+			if got := tt.get(f.queue.queued()[0]); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
 			}
 		})
 	}
@@ -503,7 +540,7 @@ func TestNew_Rejected(t *testing.T) {
 
 func TestTruncate_KeepsValidUTF8(t *testing.T) {
 	s := strings.Repeat("a", maxLoggedLen-1) + "é"
-	if got := truncate(s); len(got) != maxLoggedLen-1 {
+	if got := truncate(s, maxLoggedLen); len(got) != maxLoggedLen-1 {
 		t.Fatalf("got %d bytes, want %d", len(got), maxLoggedLen-1)
 	}
 }
