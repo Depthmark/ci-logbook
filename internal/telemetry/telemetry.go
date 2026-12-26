@@ -1,7 +1,7 @@
 // Package telemetry says how a job is named in everything logbook tells of it
-// (observability/4). One list holds every key a log line about a job may have,
-// so a new one, which could carry a secret or a repository's text, is a
-// reviewed change.
+// (observability/4), and traces it. One list holds every key a log line or a
+// span about a job may have, so a new one, which could carry a secret or a
+// repository's text, is a reviewed change.
 package telemetry
 
 import (
@@ -10,7 +10,7 @@ import (
 	"github.com/depthmark/ci-logbook/internal/queue"
 )
 
-// keys are the keys a line about a job may have, beside slog's own.
+// keys are the keys a line or a span about a job may have, beside slog's own.
 var keys = []string{
 	// The job.
 	"trace_id", "delivery_id", "installation_id", "owner_id", "owner", "repo_id", "repo",
@@ -25,10 +25,10 @@ var keys = []string{
 	"result", "code", "error", "attempts", "retry_in", "queued_ms", "captured_ms", "scan_wait_ms", "scanned_ms",
 }
 
-// Allowed reports whether a line about a job may have key.
+// Allowed reports whether a line or a span about a job may have key.
 func Allowed(key string) bool { return slices.Contains(keys, key) }
 
-// Job returns the keys and values that name j on a log line.
+// Job returns the keys and values that name j on a log line or a span.
 func Job(j queue.Job) []any {
 	return []any{
 		"trace_id", j.TraceID,

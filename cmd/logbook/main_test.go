@@ -189,7 +189,10 @@ func fakeGitHub(t *testing.T) (apiURL string, asked <-chan string) {
 
 func TestServe_SignedDeliveryThenStop(t *testing.T) {
 	apiURL, asked := fakeGitHub(t)
-	cfg, err := config.Load(writeSetupWithToken(t, goodPolicy, "github:\n  api_url: "+apiURL+"\ntoken:\n  source: app\n  app:\n    id: 12345\n    private_key_file: "+writePEM(t)+"\n"))
+	traces := &syncBuffer{}
+	collector := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(traces, r.Body) }))
+	defer collector.Close()
+	cfg, err := config.Load(writeSetupWithToken(t, goodPolicy, "tracing:\n  endpoint: "+collector.URL+"\ngithub:\n  api_url: "+apiURL+"\ntoken:\n  source: app\n  app:\n    id: 12345\n    private_key_file: "+writePEM(t)+"\n"))
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
@@ -268,6 +271,9 @@ func TestServe_SignedDeliveryThenStop(t *testing.T) {
 	if err := <-served; err != nil {
 		t.Fatalf("serve: %v", err)
 	}
+	if !strings.Contains(traces.String(), "stopped") {
+		t.Error("the trace of the job lost at the stop was not sent")
+	}
 	out := logs.String()
 	for _, want := range []string{`"msg":"capture decided"`, `"job_id":30001`, `"runner_class":"github-hosted"`, `"rules":["hosted-raw"]`, `"mode":"raw"`, `"class":"ops"`, `"policy_sha256":"`, `"msg":"log not stored"`, `"code":"stopped"`, `"msg":"logbook stopped"`} {
 		if !strings.Contains(out, want) {
@@ -313,9 +319,13 @@ func TestService_OneTraceIDFromDeliveryToAlert(t *testing.T) {
 	github := httptest.NewServer(mux)
 	defer github.Close()
 
+	traces := &syncBuffer{}
+	collector := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(traces, r.Body) }))
+	defer collector.Close()
+
 	spool, results := t.TempDir(), t.TempDir()
 	path := writeSetupWithToken(t, goodPolicy, "github:\n  api_url: "+github.URL+"\ntoken:\n  source: app\n  app:\n    id: 12345\n    private_key_file: "+writePEM(t)+
-		"\nscan:\n  spool_dir: "+spool+"\n  scanners:\n    - {name: fake, version: \"1\", image: \"example.com/fake@sha256:"+strings.Repeat("0", 64)+"\", results_dir: "+results+"}\n")
+		"\ntracing:\n  endpoint: "+collector.URL+"\nscan:\n  spool_dir: "+spool+"\n  scanners:\n    - {name: fake, version: \"1\", image: \"example.com/fake@sha256:"+strings.Repeat("0", 64)+"\", results_dir: "+results+"}\n")
 	// The log is stored already, since GitHub's answer to a download is https.
 	object := filepath.Join(filepath.Dir(path), "storage", fmt.Sprintf("ops/v1/127.0.0.1/%d/%d/2026/12/run-%d.%d/job-%d/log.raw.gz",
 		payload.Repository.Owner.ID, payload.Repository.ID, payload.Job.RunID, payload.Job.Attempt, payload.Job.ID))
@@ -379,7 +389,21 @@ func TestService_OneTraceIDFromDeliveryToAlert(t *testing.T) {
 	<-ran
 	traceOf["lost-1"], traceOf["lost-2"] = deliver("lost-1"), deliver("lost-2")
 	svc.drop()
+	if err := svc.tracer.Shutdown(t.Context()); err != nil {
+		t.Errorf("Shutdown: %v", err)
+	}
 
+	for delivery, traceID := range traceOf {
+		if id, err := hex.DecodeString(traceID); err != nil || !strings.Contains(traces.String(), string(id)) {
+			t.Errorf("the collector has no trace %s of delivery %s", traceID, delivery)
+		}
+	}
+	if strings.Contains(traces.String(), leaked) || strings.Contains(traces.String(), "ghs_test") {
+		t.Error("the traces hold a secret")
+	}
+	if !strings.Contains(traces.String(), "github token") {
+		t.Error("no span says that the job waited for a token")
+	}
 	telemetrytest.CheckLines(t, logs.String())
 	if strings.Contains(logs.String(), leaked) || strings.Contains(logs.String(), "ghs_test") {
 		t.Errorf("the log lines hold a secret:\n%s", logs)

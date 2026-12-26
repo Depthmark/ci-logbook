@@ -281,6 +281,9 @@ func TestScan_OneLogAtATime(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				waited = append(waited, report.Waited)
+				if took := report.Results[0].Took; took < 40*time.Second || took > report.Took {
+					t.Errorf("the scanner took %s of %s, want its 40s", took, report.Took)
+				}
 				if report.Took < 40*time.Second || report.Took > 41*time.Second {
 					t.Errorf("the scan took %s, want the scanner's 40s", report.Took)
 				}
