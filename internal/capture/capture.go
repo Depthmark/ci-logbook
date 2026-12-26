@@ -321,7 +321,11 @@ func (w *Worker) traceScan(ctx context.Context, asked time.Time, report scan.Rep
 		if i == 0 {
 			w.tracer.Record(ctx, "scan wait", asked, began, nil)
 		}
-		w.tracer.Record(ctx, "scan", began, began.Add(r.Took), r.Err, "scanner", r.Scanner, "version", r.Version, "status", string(r.Status), "findings", len(r.Findings))
+		args := []any{"scanner", r.Scanner, "version", r.Version, "status", string(r.Status), "findings", len(r.Findings), "content_bytes", report.Bytes}
+		if r.Reason != "" {
+			args = append(args, "code", string(r.Reason))
+		}
+		w.tracer.Record(ctx, "scan", began, began.Add(r.Took), r.Err, args...)
 	}
 }
 
@@ -342,11 +346,11 @@ func (w *Worker) scan(ctx, work context.Context, t *task) {
 		log := t.log.With("key", report.Object, "scanner", r.Scanner, "version", r.Version, "image", r.Image, "status", string(r.Status))
 		switch r.Status {
 		case scan.StatusOK:
-			log.Info("log scanned", "findings", len(r.Findings))
+			log.Info("log scanned", "findings", len(r.Findings), "scanned_ms", r.Took.Milliseconds())
 		case scan.StatusNone:
 			log.Debug("log not scanned")
 		default:
-			log.Error("log not scanned", "error", r.Err)
+			log.Error("log not scanned", "code", string(r.Reason), "error", r.Err, "scanned_ms", r.Took.Milliseconds())
 		}
 	}
 	if err != nil {

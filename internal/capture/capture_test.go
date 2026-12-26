@@ -408,7 +408,7 @@ func TestRun_EachStoredLogIsScannedAndEachScannerLogged(t *testing.T) {
 			scanned = append(scanned, key)
 			return scan.Report{Object: key, Results: []scan.Result{
 				{Scanner: "good", Version: "1.0", Image: "good@sha256:1", Status: scan.StatusOK, Findings: []scan.Finding{{Rule: "a", Line: 1}, {Rule: "b"}}},
-				{Scanner: "slow", Version: "2.0", Image: "slow@sha256:2", Status: scan.StatusTimeout, Err: errors.New("no answer")},
+				{Scanner: "slow", Version: "2.0", Image: "slow@sha256:2", Status: scan.StatusTimeout, Reason: scan.ReasonTimeout, Err: errors.New("no answer")},
 			}}, errors.New("a file is left")
 		})
 		alerts := &alertLog{}
@@ -426,7 +426,7 @@ func TestRun_EachStoredLogIsScannedAndEachScannerLogged(t *testing.T) {
 		if len(ok) != 2 || ok[0]["scanner"] != "good" || ok[0]["version"] != "1.0" || ok[0]["image"] != "good@sha256:1" || ok[0]["findings"] != 2.0 || ok[0]["job_id"] != 44.0 || ok[0]["key"] != keyFor(44) {
 			t.Errorf("got %v", ok)
 		}
-		if len(bad) != 2 || bad[0]["scanner"] != "slow" || bad[0]["status"] != "timeout" || bad[0]["error"] != "no answer" {
+		if len(bad) != 2 || bad[0]["scanner"] != "slow" || bad[0]["status"] != "timeout" || bad[0]["code"] != "timeout" || bad[0]["error"] != "no answer" {
 			t.Errorf("got %v", bad)
 		}
 		if got := f.logs.lines(t, "scan files not removed"); len(got) != 2 {

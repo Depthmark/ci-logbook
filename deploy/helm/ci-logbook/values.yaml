@@ -94,11 +94,19 @@ httproute:
   # -- HTTPRoute annotations
   annotations: {}
 
+monitoring:
+  # -- Create a PodMonitor, so that the Prometheus Operator reads the metrics
+  enabled: false
+  # -- PodMonitor labels, such as the one your Prometheus selects by
+  labels: {}
+
 networkPolicy:
   # -- Create a NetworkPolicy: in on the webhook port, out to DNS and port 443
   enabled: false
   # -- Peers that may reach the webhook port. Empty lets every peer in
   ingressFrom: []
+  # -- Peers that may reach the metrics port, such as Prometheus. Empty lets none in
+  metricsFrom: []
   # -- Egress rules added to DNS and port 443
   extraEgress: []
 

@@ -95,6 +95,12 @@ expect "job signed with the next secret, before the rotation" "$(post "$tmp/next
 helm test ci-logbook -n "$ns" >/dev/null || fail "helm test"
 echo "ok   helm test"
 
+step "metrics have a port of their own"
+address="$(kubectl -n "$ns" get pod "$first" -o jsonpath='{.status.podIP}')"
+kubectl -n client exec client -- curl -s "http://$address:9090/metrics" | grep -q '^logbook_jobs{stage="scan_waiting"} 0$' || fail "the pod does not serve its metrics"
+echo "ok   the pod serves them on 9090"
+expect "GET /metrics where webhooks come in" "$(kubectl -n client exec client -- curl -s -o /dev/null -w '%{http_code}' "${url%/webhook}/metrics")" 404
+
 step "a new policy restarts the pod"
 deploy --set 'policy.rules[0].name=renamed'
 second="$(pod)"

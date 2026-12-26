@@ -105,9 +105,12 @@ type fixture struct {
 	spans   *tracetest.InMemoryExporter
 }
 
+// idle is a scanner pool with nothing to do.
+func idle() (waiting, scanning int) { return 0, 0 }
+
 func newFixture(t *testing.T, checkRuns bool) *fixture {
 	t.Helper()
-	f := &fixture{metrics: metrics.New([]string{"gitleaks", "slow"}), github: &checksAPI{}, tokens: &transports{}, logs: &bytes.Buffer{}}
+	f := &fixture{metrics: metrics.New([]string{"gitleaks", "slow"}, idle), github: &checksAPI{}, tokens: &transports{}, logs: &bytes.Buffer{}}
 	srv := httptest.NewServer(f.github.handler())
 	t.Cleanup(srv.Close)
 	tracer, spans := telemetrytest.NewTracer(t)
@@ -337,7 +340,7 @@ func TestMetrics_StartAtZero(t *testing.T) {
 }
 
 func TestNew_Rejected(t *testing.T) {
-	good := Config{Tracer: telemetry.NoTracer(), Metrics: metrics.New(nil), Logger: slog.New(slog.DiscardHandler), CheckRuns: &transports{}, APIURL: "https://api.github.com"}
+	good := Config{Tracer: telemetry.NoTracer(), Metrics: metrics.New(nil, idle), Logger: slog.New(slog.DiscardHandler), CheckRuns: &transports{}, APIURL: "https://api.github.com"}
 	if _, err := New(good); err != nil {
 		t.Fatalf("New: %v", err)
 	}

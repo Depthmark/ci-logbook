@@ -170,7 +170,7 @@ func build(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (*ser
 		scanners = append(scanners, s.Name)
 		images = append(images, s.Name+"="+s.Image)
 	}
-	measured := metrics.New(scanners)
+	measured := metrics.New(scanners, scans.Backlog)
 	alerts, err := alert.New(alert.Config{
 		Metrics:   measured,
 		Logger:    logger,

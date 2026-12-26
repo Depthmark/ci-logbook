@@ -97,6 +97,7 @@ type finding struct {
 // writes the event, then the check run. It returns nothing: an alert that
 // fails is logged and counted, and changes nothing about the log.
 func (a *Alerter) Alert(ctx context.Context, j queue.Job, report scan.Report) {
+	a.metrics.Scanned(report)
 	total := 0
 	var found []finding
 	seen := make(map[finding]bool)
@@ -104,8 +105,6 @@ func (a *Alerter) Alert(ctx context.Context, j queue.Job, report scan.Report) {
 		if r.Status == scan.StatusNone {
 			continue
 		}
-		a.metrics.Scans.WithLabelValues(r.Scanner, string(r.Status)).Inc()
-		a.metrics.Findings.WithLabelValues(r.Scanner).Add(float64(len(r.Findings)))
 		total += len(r.Findings)
 		for _, f := range r.Findings {
 			// A scanner can report one secret several times.
