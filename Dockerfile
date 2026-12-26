@@ -27,7 +27,7 @@ LABEL org.opencontainers.image.title="ci-logbook"
 LABEL org.opencontainers.image.description="Runner-agnostic evidence archive for CI job logs"
 LABEL org.opencontainers.image.licenses="MIT"
 # x-release-please-start-version
-LABEL org.opencontainers.image.version="0.0.0"
+LABEL org.opencontainers.image.version="0.1.0"
 # x-release-please-end
 
 COPY --from=builder /logbook /logbook
