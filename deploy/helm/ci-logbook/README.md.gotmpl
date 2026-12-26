@@ -76,6 +76,12 @@ When a job has no log, its `log not stored` line says why in `code`:
 | `log_too_large` | The log is over 5 GiB |
 | `stopped` | logbook stopped first: redeliver the delivery `delivery_id` from the App's settings |
 
+## See whether logbook keeps up
+
+Set `grafanaDashboard.enabled: true`. Grafana's dashboard sidecar then loads the dashboard "CI Logbook": jobs that arrive and finish, the time spent in each stage, jobs with no log, and possible secrets.
+
+It reads logbook's logs from Loki, so your log collector must set the labels `namespace` and `container`. Without the sidecar, import [`dashboards/ci-logbook.json`](dashboards/ci-logbook.json) in Grafana.
+
 ## Choose where tokens come from
 
 | Source | Set | logbook holds |

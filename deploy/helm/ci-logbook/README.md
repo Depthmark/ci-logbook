@@ -76,6 +76,12 @@ When a job has no log, its `log not stored` line says why in `code`:
 | `log_too_large` | The log is over 5 GiB |
 | `stopped` | logbook stopped first: redeliver the delivery `delivery_id` from the App's settings |
 
+## See whether logbook keeps up
+
+Set `grafanaDashboard.enabled: true`. Grafana's dashboard sidecar then loads the dashboard "CI Logbook": jobs that arrive and finish, the time spent in each stage, jobs with no log, and possible secrets.
+
+It reads logbook's logs from Loki, so your log collector must set the labels `namespace` and `container`. Without the sidecar, import [`dashboards/ci-logbook.json`](dashboards/ci-logbook.json) in Grafana.
+
 ## Choose where tokens come from
 
 | Source | Set | logbook holds |
@@ -99,6 +105,7 @@ A pod reads its Secrets when it starts. A change to the values restarts it; a ch
 | affinity | object | `{}` | Affinity rules |
 | config | object | `{}` | Other `logbook` settings, written as in its own configuration file: `server.log_level`, `server.shutdown_timeout`, `webhook.max_body_bytes`, `queue.capacity`, `github.api_url` and `runner.classes` |
 | fullnameOverride | string | `""` | Replaces the full resource name |
+| grafanaDashboard.enabled | bool | `false` | Create a ConfigMap with the Grafana dashboard, labelled `grafana_dashboard: "1"`. It reads logbook's logs from Loki |
 | httproute.annotations | object | `{}` | HTTPRoute annotations |
 | httproute.enabled | bool | `false` | Create an HTTPRoute that publishes `POST /webhook`, and nothing else |
 | httproute.hostnames | list | `[]` | Hostnames the route answers on. Required when enabled |
