@@ -76,6 +76,18 @@ When a job has no log, its `log not stored` line says why in `code`:
 | `log_too_large` | The log is over 5 GiB |
 | `stopped` | logbook stopped first: redeliver the delivery `delivery_id` from the App's settings |
 
+## See whether logbook keeps up
+
+Set `grafanaDashboards.enabled: true`. Grafana's dashboard sidecar then loads every dashboard of [`dashboards/`](dashboards/):
+
+| Dashboard | Shows |
+| --- | --- |
+| CI Logbook overview | Jobs that arrive and finish, the time spent in each stage, jobs with no log, and possible secrets |
+
+They read logbook's logs from Loki, so your log collector must set the labels `namespace` and `container`. Without the sidecar, import the files in Grafana.
+
+To group them in a Grafana folder, set `grafanaDashboards.annotations: {grafana_folder: CI Logbook}`. Grafana's own chart needs `sidecar.dashboards.folderAnnotation: grafana_folder` and `sidecar.dashboards.provider.foldersFromFilesStructure: true` for that.
+
 ## Choose where tokens come from
 
 | Source | Set | logbook holds |
@@ -99,6 +111,8 @@ A pod reads its Secrets when it starts. A change to the values restarts it; a ch
 | affinity | object | `{}` | Affinity rules |
 | config | object | `{}` | Other `logbook` settings, written as in its own configuration file: `server.log_level`, `server.shutdown_timeout`, `webhook.max_body_bytes`, `queue.capacity`, `github.api_url` and `runner.classes` |
 | fullnameOverride | string | `""` | Replaces the full resource name |
+| grafanaDashboards.annotations | object | `{}` | ConfigMap annotations, such as the one your Grafana's sidecar reads a folder's name from |
+| grafanaDashboards.enabled | bool | `false` | Create a ConfigMap with the Grafana dashboards, labelled `grafana_dashboard: "1"`. They read logbook's logs from Loki |
 | httproute.annotations | object | `{}` | HTTPRoute annotations |
 | httproute.enabled | bool | `false` | Create an HTTPRoute that publishes `POST /webhook`, and nothing else |
 | httproute.hostnames | list | `[]` | Hostnames the route answers on. Required when enabled |

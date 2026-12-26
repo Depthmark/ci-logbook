@@ -102,6 +102,12 @@ networkPolicy:
   # -- Egress rules added to DNS and port 443
   extraEgress: []
 
+grafanaDashboards:
+  # -- Create a ConfigMap with the Grafana dashboards, labelled `grafana_dashboard: "1"`. They read logbook's logs from Loki
+  enabled: false
+  # -- ConfigMap annotations, such as the one your Grafana's sidecar reads a folder's name from
+  annotations: {}
+
 # -- Pod annotations
 podAnnotations: {}
 # -- Pod labels

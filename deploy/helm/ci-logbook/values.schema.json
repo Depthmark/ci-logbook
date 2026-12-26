@@ -315,6 +315,18 @@
         }
       }
     },
+    "grafanaDashboards": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "annotations": {
+          "type": "object"
+        }
+      }
+    },
     "podAnnotations": {
       "type": "object"
     },
