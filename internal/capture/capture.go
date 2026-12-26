@@ -1,11 +1,13 @@
-// Package capture stores the log of each job the policy selected. A Worker
-// takes jobs from the queue, asks GitHub for the log's address, and streams
-// the log, compressed, to a sink.Sink, under a key made of the run's and the
-// job's own numbers. A key that exists is a stored log, so a job delivered
-// twice is stored once.
+// Package capture stores the log of each job the policy selected, then has the
+// secret scanners read it. A Worker takes jobs from the queue, asks GitHub for
+// the log's address, and streams the log, compressed, to a sink.Sink, under a
+// key made of the run's and the job's own numbers. A key that exists is a
+// stored log, so a job delivered twice is stored once.
 //
 // Every job it takes ends in one log line: "log stored", "log already
-// stored", or "log not stored" with a code.
+// stored", or "log not stored" with a code. Each scanner then adds one: "log
+// scanned", or "log not scanned" with a status. No scan delays or undoes the
+// storage of a log.
 package capture
 
 import (
@@ -21,6 +23,7 @@ import (
 
 	"github.com/depthmark/ci-logbook/internal/policy"
 	"github.com/depthmark/ci-logbook/internal/queue"
+	"github.com/depthmark/ci-logbook/internal/scan"
 	"github.com/depthmark/ci-logbook/internal/sink"
 	"github.com/depthmark/ci-logbook/internal/token"
 )
@@ -29,9 +32,9 @@ const (
 	// maxDownloads is how many jobs are worked on at once. Each costs about
 	// 1 MB of memory, whatever the size of its log.
 	maxDownloads = 8
-	// maxJobs is how many jobs are taken from the queue and not finished,
+	// maxJobs is how many jobs are taken from the queue and not stored yet,
 	// those waiting to be retried included (concurrency/5). Past it, jobs
-	// stay in the queue.
+	// stay in the queue. Jobs waiting for their scan do not count.
 	maxJobs = 1000
 
 	// GitHub publishes a log shortly after its job ends, so a missing one
@@ -67,15 +70,21 @@ type Transporter interface {
 	Transport(target token.Target) (http.RoundTripper, error)
 }
 
+// Scanner is the part of scan.Pool a Worker uses.
+type Scanner interface {
+	Scan(wait, ctx context.Context, key string) (scan.Report, error)
+}
+
 // Config is what New needs. LogTransport alone is optional.
 type Config struct {
 	Queue  Dequeuer
 	Tokens Transporter
 	Sink   sink.Sink
+	Scans  Scanner
 	// APIURL is the GitHub REST API. Its host names the source in each key.
 	APIURL string
-	// StopTimeout is how long Run lets the downloads under way finish once
-	// its context ends.
+	// StopTimeout is how long Run lets the downloads and the scan under way
+	// finish once its context ends.
 	StopTimeout time.Duration
 	Logger      *slog.Logger
 	// LogTransport fetches logs from the addresses GitHub gives; nil is a
@@ -88,6 +97,7 @@ type Worker struct {
 	queue       Dequeuer
 	tokens      Transporter
 	sink        sink.Sink
+	scans       Scanner
 	apiURL      string
 	source      string
 	stopTimeout time.Duration
@@ -109,6 +119,8 @@ func New(cfg Config) (*Worker, error) {
 		return nil, fmt.Errorf("%w: the token source is nil", ErrInvalidConfig)
 	case cfg.Sink == nil:
 		return nil, fmt.Errorf("%w: the sink is nil", ErrInvalidConfig)
+	case cfg.Scans == nil:
+		return nil, fmt.Errorf("%w: the scanner pool is nil", ErrInvalidConfig)
 	case cfg.Logger == nil:
 		return nil, fmt.Errorf("%w: the logger is nil", ErrInvalidConfig)
 	case cfg.StopTimeout <= 0:
@@ -122,6 +134,7 @@ func New(cfg Config) (*Worker, error) {
 		queue:       cfg.Queue,
 		tokens:      cfg.Tokens,
 		sink:        cfg.Sink,
+		scans:       cfg.Scans,
 		apiURL:      cfg.APIURL,
 		source:      source,
 		stopTimeout: cfg.StopTimeout,
@@ -134,10 +147,10 @@ func New(cfg Config) (*Worker, error) {
 }
 
 // Run stores the logs of the jobs in the queue until ctx ends. It then takes
-// no more, gives the downloads under way the stop timeout to finish, and
-// returns once all have ended.
+// no more, gives the downloads and the scan under way the stop timeout to
+// finish, and returns once all have ended.
 func (w *Worker) Run(ctx context.Context) {
-	// A download outlives ctx by the stop timeout.
+	// A download or a scan outlives ctx by the stop timeout.
 	work, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
 	defer context.AfterFunc(ctx, func() { time.AfterFunc(w.stopTimeout, cancel) })()
@@ -163,15 +176,19 @@ func (w *Worker) Run(ctx context.Context) {
 			continue
 		}
 		jobs.Go(func() {
-			defer func() { <-taken }()
-			w.capture(ctx, work, j)
+			t := w.capture(ctx, work, j)
+			<-taken
+			if t != nil {
+				w.scan(ctx, work, t)
+			}
 		})
 	}
 }
 
 // capture stores j's log, trying again until it is stored, retryFor has
-// passed or ctx ends. The attempts run on work.
-func (w *Worker) capture(ctx, work context.Context, j queue.Job) {
+// passed or ctx ends. The attempts run on work. It returns the task of a log
+// that is stored, by it or before it, and nil for one that is not.
+func (w *Worker) capture(ctx, work context.Context, j queue.Job) *task {
 	log := w.logger.With("delivery_id", j.DeliveryID, "repo_id", j.RepoID, "run_id", j.RunID, "run_attempt", j.RunAttempt, "job_id", j.JobID)
 	t := &task{Job: j, log: log}
 	deadline := time.Now().Add(retryFor)
@@ -181,20 +198,20 @@ func (w *Worker) capture(ctx, work context.Context, j queue.Job) {
 		case w.downloads <- struct{}{}:
 		case <-ctx.Done():
 			log.Error("log not stored", "code", CodeStopped, "attempts", attempt-1)
-			return
+			return nil
 		}
 		err := w.attempt(work, t)
 		<-w.downloads
 
 		switch {
 		case err == nil:
-			return
+			return t
 		case errors.Is(err, errTooLarge):
 			log.Error("log not stored", "code", CodeTooLarge, "attempts", attempt, "error", err)
-			return
+			return nil
 		case ctx.Err() != nil:
 			log.Error("log not stored", "code", CodeStopped, "attempts", attempt, "error", err)
-			return
+			return nil
 		}
 
 		wait := delay
@@ -212,7 +229,7 @@ func (w *Worker) capture(ctx, work context.Context, j queue.Job) {
 				code = CodeMissing
 			}
 			log.Error("log not stored", "code", code, "attempts", attempt, "error", err)
-			return
+			return nil
 		}
 		wait = min(wait, left)
 		log.Debug("log not stored yet", "attempts", attempt, "retry_in", wait.String(), "error", err)
@@ -220,7 +237,28 @@ func (w *Worker) capture(ctx, work context.Context, j queue.Job) {
 		case <-time.After(wait):
 		case <-ctx.Done():
 			log.Error("log not stored", "code", CodeStopped, "attempts", attempt, "error", err)
-			return
+			return nil
 		}
+	}
+}
+
+// scan has the scanners read t's stored log, and logs what each said. A log
+// already stored is scanned again: its delivery came back, perhaps because
+// logbook stopped before the first scan.
+func (w *Worker) scan(ctx, work context.Context, t *task) {
+	report, err := w.scans.Scan(ctx, work, t.key)
+	for _, r := range report.Results {
+		log := t.log.With("key", report.Object, "scanner", r.Scanner, "version", r.Version, "image", r.Image, "status", string(r.Status))
+		switch r.Status {
+		case scan.StatusOK:
+			log.Info("log scanned", "findings", len(r.Findings))
+		case scan.StatusNone:
+			log.Debug("log not scanned")
+		default:
+			log.Error("log not scanned", "error", r.Err)
+		}
+	}
+	if err != nil {
+		t.log.Error("scan files not removed", "error", err)
 	}
 }

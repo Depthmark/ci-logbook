@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/depthmark/ci-logbook/internal/scan"
 )
 
 func writeFile(t *testing.T, name, content string) string {
@@ -119,6 +121,37 @@ func TestLoad_Rejected(t *testing.T) {
 				t.Fatalf("got %q, want it to contain %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestLoad_Scanners(t *testing.T) {
+	const digest = "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	scanners := func(image string) string {
+		return minimal + "scan:\n  scanners:\n    - name: gitleaks\n      version: 8.30.1\n      image: " + image + "\n      results_dir: /results/gitleaks\n"
+	}
+	t.Setenv("LOGBOOK_SCAN_SPOOL_DIR", "/spool")
+	cfg, err := Load(writeFile(t, "logbook.yaml", scanners("example.com/gitleaks"+digest)))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	got := cfg.Scan.Config()
+	if got.SpoolDir != "/spool" || got.Timeout != 10*time.Minute || len(got.Scanners) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	if want := (scan.Scanner{Name: "gitleaks", Version: "8.30.1", Image: "example.com/gitleaks" + digest, ResultsDir: "/results/gitleaks"}); got.Scanners[0] != want {
+		t.Errorf("got %+v, want %+v", got.Scanners[0], want)
+	}
+
+	if _, err := Load(writeFile(t, "logbook.yaml", scanners("example.com/gitleaks:v8"))); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "scan.scanners[0].image must end with an @sha256: digest") {
+		t.Errorf("image by tag: got %v", err)
+	}
+	t.Setenv("LOGBOOK_SCAN_TIMEOUT", "3h")
+	if _, err := Load(writeFile(t, "logbook.yaml", scanners("example.com/gitleaks"+digest))); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "scan.timeout must be between") {
+		t.Errorf("timeout from the environment: got %v", err)
+	}
+	t.Setenv("LOGBOOK_SCAN_TIMEOUT", "long")
+	if _, err := Load(""); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "LOGBOOK_SCAN_TIMEOUT must be a duration") {
+		t.Errorf("timeout that is none: got %v", err)
 	}
 }
 

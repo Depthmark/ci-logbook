@@ -1,7 +1,7 @@
 // Command logbook receives the workflow_job deliveries of the logbook GitHub
 // App, verifies each signature, decides from the capture policy which job logs
-// to keep, and stores those once. It exits non-zero, naming the setting, on
-// any configuration or policy error.
+// to keep, stores those once, and has the configured secret scanners read them.
+// It exits non-zero, naming the setting, on any configuration or policy error.
 package main
 
 import (
@@ -28,6 +28,7 @@ import (
 	"github.com/depthmark/ci-logbook/internal/policy"
 	"github.com/depthmark/ci-logbook/internal/queue"
 	"github.com/depthmark/ci-logbook/internal/runner"
+	"github.com/depthmark/ci-logbook/internal/scan"
 	"github.com/depthmark/ci-logbook/internal/sink/fs"
 	"github.com/depthmark/ci-logbook/internal/token"
 	"github.com/depthmark/ci-logbook/internal/webhook"
@@ -132,10 +133,15 @@ func build(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (*ser
 	if err != nil {
 		return nil, fmt.Errorf("storage.fs.dir: %w", err)
 	}
+	scans, err := scan.New(cfg.Scan.Config(), store)
+	if err != nil {
+		return nil, fmt.Errorf("scan.%w", err)
+	}
 	worker, err := capture.New(capture.Config{
 		Queue:       q,
 		Tokens:      tokens,
 		Sink:        store,
+		Scans:       scans,
 		APIURL:      cfg.GitHub.APIURL,
 		StopTimeout: cfg.Server.ShutdownTimeout,
 		Logger:      logger,
@@ -169,8 +175,18 @@ func build(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (*ser
 		"max_body_bytes", cfg.Webhook.MaxBodyBytes,
 		"queue_capacity", q.Cap(),
 		"storage_fs_dir", cfg.Storage.FS.Dir,
+		"scanners", scannerImages(cfg.Scan),
 	)
 	return &service{handler: mux, queue: q, tokens: tokens, worker: worker, logger: logger}, nil
+}
+
+// scannerImages returns what each scanner container runs, for the start's log.
+func scannerImages(cfg config.ScanConfig) []string {
+	images := make([]string, 0, len(cfg.Scanners))
+	for _, s := range cfg.Scanners {
+		images = append(images, s.Name+"="+s.Image)
+	}
+	return images
 }
 
 // newTokenSource builds the installation token source cfg chooses. For the
