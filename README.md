@@ -50,6 +50,8 @@ In Loki, with `logbook` in the namespace `ci-logbook`:
 | Jobs that waited over a minute for a scan | `{namespace="ci-logbook"} \| json \| msg="job finished" \| scan_wait_ms > 60000` |
 | Jobs with no stored log | `{namespace="ci-logbook"} \| json \| msg="job finished" \| result!~"stored\|already_stored"` |
 
+Metrics say that a stage is slow, and a trace says why for one job. Set `tracing.endpoint` to an OTLP over HTTP address, such as `http://tempo.monitoring:4318`, and each job to store becomes one trace, whose ID is its `trace_id`. Its spans are the queue, each attempt with its GitHub calls and its download, the wait for a scan, each scanner and the check run. With many jobs, `tracing.sample_ratio: 0.1` traces one in ten. No job waits for the collector.
+
 GitHub does not retry a delivery. To get the log of a `stopped` job, redeliver its `delivery_id` from the App's Advanced page.
 
 ## Develop

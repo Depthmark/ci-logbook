@@ -14,10 +14,13 @@ import (
 	"testing"
 
 	"github.com/depthmark/go-ghkit/checkrun"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/depthmark/ci-logbook/internal/metrics"
 	"github.com/depthmark/ci-logbook/internal/queue"
 	"github.com/depthmark/ci-logbook/internal/scan"
+	"github.com/depthmark/ci-logbook/internal/telemetry"
 	"github.com/depthmark/ci-logbook/internal/telemetry/telemetrytest"
 	"github.com/depthmark/ci-logbook/internal/token"
 )
@@ -99,6 +102,7 @@ type fixture struct {
 	github  *checksAPI
 	tokens  *transports
 	logs    *bytes.Buffer
+	spans   *tracetest.InMemoryExporter
 }
 
 func newFixture(t *testing.T, checkRuns bool) *fixture {
@@ -106,7 +110,9 @@ func newFixture(t *testing.T, checkRuns bool) *fixture {
 	f := &fixture{metrics: metrics.New([]string{"gitleaks", "slow"}), github: &checksAPI{}, tokens: &transports{}, logs: &bytes.Buffer{}}
 	srv := httptest.NewServer(f.github.handler())
 	t.Cleanup(srv.Close)
-	cfg := Config{Metrics: f.metrics, Logger: slog.New(slog.NewJSONHandler(f.logs, nil)), APIURL: srv.URL}
+	tracer, spans := telemetrytest.NewTracer(t)
+	f.spans = spans
+	cfg := Config{Tracer: tracer, Metrics: f.metrics, Logger: slog.New(slog.NewJSONHandler(f.logs, nil)), APIURL: srv.URL}
 	if checkRuns {
 		cfg.CheckRuns = f.tokens
 	}
@@ -114,7 +120,10 @@ func newFixture(t *testing.T, checkRuns bool) *fixture {
 	if f.alerter, err = New(cfg); err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	t.Cleanup(func() { telemetrytest.CheckLines(t, f.logs.String()) })
+	t.Cleanup(func() {
+		telemetrytest.CheckLines(t, f.logs.String())
+		telemetrytest.CheckSpans(t, f.spans.GetSpans())
+	})
 	return f
 }
 
@@ -270,6 +279,9 @@ func TestAlert_AFailedCheckRunIsLoggedAndCounted(t *testing.T) {
 			if len(f.events(t)) != 1 {
 				t.Error("the event is missing")
 			}
+			if spans := f.spans.GetSpans(); len(spans) != 1 || spans[0].Name != "check run" || spans[0].Status.Code != codes.Error {
+				t.Errorf("got spans %v, want one failed check run", spans)
+			}
 			f.requireMetrics(t, `logbook_scan_findings_total{scanner="gitleaks"} 1`, `logbook_check_runs_total{result="failed"} 1`, `logbook_check_runs_total{result="written"} 0`)
 		})
 	}
@@ -325,13 +337,14 @@ func TestMetrics_StartAtZero(t *testing.T) {
 }
 
 func TestNew_Rejected(t *testing.T) {
-	good := Config{Metrics: metrics.New(nil), Logger: slog.New(slog.DiscardHandler), CheckRuns: &transports{}, APIURL: "https://api.github.com"}
+	good := Config{Tracer: telemetry.NoTracer(), Metrics: metrics.New(nil), Logger: slog.New(slog.DiscardHandler), CheckRuns: &transports{}, APIURL: "https://api.github.com"}
 	if _, err := New(good); err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	for name, change := range map[string]func(*Config){
 		"metrics": func(c *Config) { c.Metrics = nil },
 		"logger":  func(c *Config) { c.Logger = nil },
+		"tracer":  func(c *Config) { c.Tracer = nil },
 		"API URL": func(c *Config) { c.APIURL = "" },
 	} {
 		cfg := good

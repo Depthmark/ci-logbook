@@ -20,6 +20,7 @@ import (
 	"github.com/depthmark/ci-logbook/internal/queue"
 	"github.com/depthmark/ci-logbook/internal/scan"
 	"github.com/depthmark/ci-logbook/internal/sink"
+	"github.com/depthmark/ci-logbook/internal/telemetry"
 	"github.com/depthmark/ci-logbook/internal/token"
 )
 
@@ -41,12 +42,16 @@ const (
 var (
 	errNotFound = errors.New("GitHub has no such run or log")
 	errTooLarge = errors.New("the log is over the size limit")
+	// errNoLog marks the trace of a job that ended with no stored log.
+	errNoLog = errors.New("no log stored")
 )
 
 // task is a job being stored.
 type task struct {
 	queue.Job
 	log *slog.Logger
+	// span is the root of the job's trace.
+	span telemetry.Span
 	// key is where its log goes, once its run was read.
 	key string
 
@@ -69,8 +74,11 @@ func (w *Worker) attempt(ctx context.Context, t *task) error {
 		return err
 	}
 	if t.key == "" {
-		created, err := runCreatedAt(ctx, client, t.Job)
-		if err != nil {
+		var created time.Time
+		if err := w.tracer.Do(ctx, "github run", func(ctx context.Context) (err error) {
+			created, err = runCreatedAt(ctx, client, t.Job)
+			return err
+		}); err != nil {
 			return err
 		}
 		t.key = keyOf(w.source, t.Job, created)
@@ -83,11 +91,14 @@ func (w *Worker) attempt(ctx context.Context, t *task) error {
 	} else if !errors.Is(err, sink.ErrNotExist) {
 		return fmt.Errorf("looking for a stored log: %w", err)
 	}
-	address, err := logAddress(ctx, client, t.Job)
-	if err != nil {
+	var address *url.URL
+	if err := w.tracer.Do(ctx, "github log address", func(ctx context.Context) (err error) {
+		address, err = logAddress(ctx, client, t.Job)
+		return err
+	}); err != nil {
 		return err
 	}
-	return w.store(ctx, t, address)
+	return w.tracer.Do(ctx, "download", func(ctx context.Context) error { return w.store(ctx, t, address) })
 }
 
 // client returns a go-github client that reads j's repository, paced with
@@ -115,14 +126,16 @@ func (w *Worker) limiter(installationID int64) (*ratelimit.Limiter, error) {
 	if l, ok := w.limiters[installationID]; ok {
 		return l, nil
 	}
+	hooks := &ratelimit.Trace{Pause: func(until time.Time, reason ratelimit.Reason) {
+		w.logger.Warn("GitHub paused the installation", "installation_id", installationID, "until", until, "reason", string(reason))
+	}}
+	w.tracer.TraceWaits(hooks)
 	l, err := ratelimit.New(ratelimit.Config{
 		PointsPerMinute: pointsPerMinute,
 		// As many as there can be: no request waits for a slot, only for
 		// budget.
 		MaxInFlight: maxDownloads,
-		Trace: &ratelimit.Trace{Pause: func(until time.Time, reason ratelimit.Reason) {
-			w.logger.Warn("GitHub paused the installation", "installation_id", installationID, "until", until, "reason", string(reason))
-		}},
+		Trace:       hooks,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("building the rate limiter: %w", err)

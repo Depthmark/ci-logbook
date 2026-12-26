@@ -57,6 +57,8 @@ type Config struct {
 	CheckRuns Transporter
 	// APIURL is the GitHub REST API.
 	APIURL string
+	// Tracer gets a span for each check run.
+	Tracer *telemetry.Tracer
 }
 
 // Alerter sends alerts. It is safe for concurrent use.
@@ -65,6 +67,7 @@ type Alerter struct {
 	logger    *slog.Logger
 	checkRuns Transporter
 	apiURL    string
+	tracer    *telemetry.Tracer
 }
 
 // New returns the Alerter cfg describes.
@@ -74,10 +77,12 @@ func New(cfg Config) (*Alerter, error) {
 		return nil, fmt.Errorf("%w: the metrics are nil", ErrInvalidConfig)
 	case cfg.Logger == nil:
 		return nil, fmt.Errorf("%w: the logger is nil", ErrInvalidConfig)
+	case cfg.Tracer == nil:
+		return nil, fmt.Errorf("%w: the tracer is nil", ErrInvalidConfig)
 	case cfg.CheckRuns != nil && cfg.APIURL == "":
 		return nil, fmt.Errorf("%w: the API URL is empty", ErrInvalidConfig)
 	}
-	return &Alerter{metrics: cfg.Metrics, logger: cfg.Logger, checkRuns: cfg.CheckRuns, apiURL: cfg.APIURL}, nil
+	return &Alerter{metrics: cfg.Metrics, logger: cfg.Logger, checkRuns: cfg.CheckRuns, apiURL: cfg.APIURL, tracer: cfg.Tracer}, nil
 }
 
 // finding is one line of an alert.
@@ -136,7 +141,12 @@ func (a *Alerter) Alert(ctx context.Context, j queue.Job, report scan.Report) {
 		log.Info("check run not written: the repository may be public", "visibility", j.Visibility)
 		return
 	}
-	switch written, err := a.writeCheckRun(ctx, j, total, found); {
+	var written bool
+	err := a.tracer.Do(ctx, "check run", func(ctx context.Context) (err error) {
+		written, err = a.writeCheckRun(ctx, j, total, found)
+		return err
+	})
+	switch {
 	case err != nil:
 		a.metrics.CheckRuns.WithLabelValues(metrics.CheckRunFailed).Inc()
 		log.Error("check run not written", "error", err)

@@ -21,6 +21,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/depthmark/ci-logbook/internal/queue"
 	"github.com/depthmark/ci-logbook/internal/scan"
 	"github.com/depthmark/ci-logbook/internal/sink"
@@ -518,6 +521,102 @@ func TestRun_EachJobEndsWithOneLine(t *testing.T) {
 	}
 }
 
+// steps describes the spans of one trace as "parent/name status start+length",
+// in seconds since the delivery, sorted, and fails t for a span outside the trace.
+func steps(t *testing.T, spans tracetest.SpanStubs, traceID string, delivered time.Time) []string {
+	t.Helper()
+	names := map[trace.SpanID]string{}
+	for _, s := range spans {
+		names[s.SpanContext.SpanID()] = s.Name
+	}
+	var out []string
+	for _, s := range spans {
+		if got := s.SpanContext.TraceID().String(); got != traceID {
+			t.Errorf("the span %q is in trace %s, want %s", s.Name, got, traceID)
+		}
+		out = append(out, fmt.Sprintf("%s/%s %s %.0f+%.0f", names[s.Parent.SpanID()], s.Name, s.Status.Code, s.StartTime.Sub(delivered).Seconds(), s.EndTime.Sub(s.StartTime).Seconds()))
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestRun_EachJobIsOneTrace(t *testing.T) {
+	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	synctest.Test(t, func(t *testing.T) {
+		g := &fakeGitHub{}
+		g.address = func(w http.ResponseWriter, id string, n int) {
+			if n == 1 {
+				w.WriteHeader(http.StatusNotFound) // not published yet
+				return
+			}
+			w.Header().Set("Location", "https://logs.example.com/logs/"+id+"?"+signature)
+			w.WriteHeader(http.StatusFound)
+		}
+		g.log = func(w http.ResponseWriter, _ *http.Request, _ string) {
+			time.Sleep(2 * time.Second)
+			_, _ = io.WriteString(w, rawText)
+		}
+		f := inMemory(t, g)
+		f.worker.scans = fakeScans(func(_, _ context.Context, key string) (scan.Report, error) {
+			time.Sleep(9 * time.Second)
+			return scan.Report{Object: key, Waited: 3 * time.Second, Took: 6 * time.Second, Results: []scan.Result{
+				{Scanner: "fast", Status: scan.StatusOK, Took: time.Second},
+				{Scanner: "slow", Status: scan.StatusTimeout, Took: 6 * time.Second, Err: errors.New("no answer")},
+			}}, nil
+		})
+		j := job(44)
+		j.TraceID = traceID
+		f.enqueue(t, j)
+		time.Sleep(5 * time.Second) // queued
+		stop := f.start(t)
+		time.Sleep(time.Minute)
+		stop()
+
+		got := steps(t, f.spans.GetSpans(), traceID, j.ReceivedAt)
+		want := []string{
+			"/job Ok 0+26",
+			"job/queue Ok 0+5",
+			"job/attempt Error 5+0",
+			"attempt/github run Ok 5+0",
+			"attempt/github log address Error 5+0",
+			"job/retry wait Ok 5+10",
+			"job/attempt Ok 15+2",
+			"attempt/github log address Ok 15+0",
+			"attempt/download Ok 15+2",
+			"job/scan wait Ok 17+3",
+			"job/scan Ok 20+1",
+			"job/scan Error 20+6",
+		}
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("got spans\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		for _, s := range f.spans.GetSpans() {
+			if s.Name != "job" {
+				continue
+			}
+			said := map[string]string{}
+			for _, a := range s.Attributes {
+				said[string(a.Key)] = a.Value.String()
+			}
+			if said["job_id"] != "44" || said["delivery_id"] != "delivery-44" || said["result"] != "stored" || said["attempts"] != "2" || said["scan_status"] != "timeout" {
+				t.Errorf("got attributes %v, want those of the closing line", said)
+			}
+		}
+	})
+}
+
+func TestRun_AJobWithNoLogIsAFailedTrace(t *testing.T) {
+	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	f := inMemory(t, &fakeGitHub{})
+	j := job(44)
+	j.TraceID = traceID
+	f.worker.Drop(t.Context(), j)
+	if got, want := steps(t, f.spans.GetSpans(), traceID, j.ReceivedAt), []string{"/job Error 0+0", "job/queue Ok 0+0"}; !slices.Equal(got, want) {
+		t.Errorf("got spans %q, want %q", got, want)
+	}
+}
+
 func TestDrop_NamesAJobWhoseLogIsLost(t *testing.T) {
 	f := inMemory(t, &fakeGitHub{})
 	metadata := job(45)
@@ -585,6 +684,44 @@ func TestRun_ScansHoldUpNoStorage(t *testing.T) {
 		if got := len(f.logs.lines(t, "log stored")); got != maxJobs+maxDownloads+1 {
 			t.Fatalf("got %d logs stored, want all %d", got, maxJobs+maxDownloads+1)
 		}
+		if !slices.ContainsFunc(f.spans.GetSpans(), func(s tracetest.SpanStub) bool {
+			return s.Name == "github wait" && s.EndTime.Sub(s.StartTime) > apiTimeout
+		}) {
+			t.Error("no span says that jobs waited for the pace of the API calls")
+		}
+	})
+}
+
+func TestLimiter_ACallThatWaitsHasASpan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := inMemory(t, &fakeGitHub{})
+		limiter, err := f.worker.limiter(7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt := limiter.Transport(roundTripper(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+		}))
+		call := func() {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.github.com/x", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := rt.RoundTrip(req)
+			if err != nil {
+				t.Fatalf("RoundTrip: %v", err)
+			}
+			_ = resp.Body.Close()
+		}
+		for range pointsPerMinute {
+			call()
+		}
+		time.Sleep(40 * time.Second)
+		call()
+		spans := f.spans.GetSpans()
+		if len(spans) != 1 || spans[0].Name != "github wait" || spans[0].EndTime.Sub(spans[0].StartTime).Round(time.Second) != 20*time.Second {
+			t.Errorf("got spans %v, want one wait of 20s", spans)
+		}
 	})
 }
 
@@ -608,7 +745,7 @@ func TestSourceOf(t *testing.T) {
 
 func TestNew_RefusesAnIncompleteConfig(t *testing.T) {
 	f := inMemory(t, &fakeGitHub{})
-	good := Config{Queue: f.queue, Tokens: tokens{}, Sink: f.worker.sink, Scans: fakeScans(nil), Alerts: noAlert{}, APIURL: "https://api.github.com", StopTimeout: time.Second, Logger: f.worker.logger}
+	good := Config{Queue: f.queue, Tokens: tokens{}, Sink: f.worker.sink, Scans: fakeScans(nil), Alerts: noAlert{}, APIURL: "https://api.github.com", StopTimeout: time.Second, Logger: f.worker.logger, Tracer: f.worker.tracer}
 	if _, err := New(good); err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -618,6 +755,7 @@ func TestNew_RefusesAnIncompleteConfig(t *testing.T) {
 		"sink":         func(c *Config) { c.Sink = nil },
 		"scanners":     func(c *Config) { c.Scans = nil },
 		"alerter":      func(c *Config) { c.Alerts = nil },
+		"tracer":       func(c *Config) { c.Tracer = nil },
 		"logger":       func(c *Config) { c.Logger = nil },
 		"API URL":      func(c *Config) { c.APIURL = "" },
 		"stop timeout": func(c *Config) { c.StopTimeout = 0 },

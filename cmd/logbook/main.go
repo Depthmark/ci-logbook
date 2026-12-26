@@ -23,6 +23,7 @@ import (
 	ghkit "github.com/depthmark/go-ghkit"
 	"github.com/depthmark/go-ghkit/azure"
 	ghwebhook "github.com/depthmark/go-ghkit/webhook"
+	"go.opentelemetry.io/otel"
 
 	"github.com/depthmark/ci-logbook/internal/alert"
 	"github.com/depthmark/ci-logbook/internal/capture"
@@ -33,6 +34,7 @@ import (
 	"github.com/depthmark/ci-logbook/internal/runner"
 	"github.com/depthmark/ci-logbook/internal/scan"
 	"github.com/depthmark/ci-logbook/internal/sink/fs"
+	"github.com/depthmark/ci-logbook/internal/telemetry"
 	"github.com/depthmark/ci-logbook/internal/token"
 	"github.com/depthmark/ci-logbook/internal/webhook"
 )
@@ -52,6 +54,8 @@ const (
 	// primeTimeout bounds the App's first signature at startup, a call to
 	// Azure when the key is in Key Vault.
 	primeTimeout = 30 * time.Second
+	// flushTimeout bounds the last call to the trace collector at a stop.
+	flushTimeout = 3 * time.Second
 )
 
 func main() {
@@ -106,6 +110,7 @@ type service struct {
 	queue   *queue.Memory
 	tokens  tokenSources
 	worker  *capture.Worker
+	tracer  *telemetry.Tracer
 	logger  *slog.Logger
 }
 
@@ -118,7 +123,16 @@ type tokenSources struct {
 
 // build connects every component from cfg. It is the composition root.
 func build(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (*service, error) {
-	tokens, err := newTokenSources(ctx, cfg, logger)
+	tracer := telemetry.NoTracer()
+	if cfg.Tracing.Endpoint != "" {
+		// The exporter reports what it could not send here, and only here.
+		otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) { logger.Warn("traces not sent", "error", err) }))
+		var err error
+		if tracer, err = telemetry.Export(ctx, cfg.Tracing.Endpoint, cfg.Tracing.SampleRatio); err != nil {
+			return nil, fmt.Errorf("tracing.endpoint: %w", err)
+		}
+	}
+	tokens, err := newTokenSources(ctx, cfg, tracer, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -162,6 +176,7 @@ func build(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (*ser
 		Logger:    logger,
 		CheckRuns: tokens.checks,
 		APIURL:    cfg.GitHub.APIURL,
+		Tracer:    tracer,
 	})
 	if err != nil {
 		return nil, err
@@ -175,6 +190,7 @@ func build(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (*ser
 		APIURL:      cfg.GitHub.APIURL,
 		StopTimeout: cfg.Server.ShutdownTimeout,
 		Logger:      logger,
+		Tracer:      tracer,
 	})
 	if err != nil {
 		return nil, err
@@ -207,16 +223,17 @@ func build(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (*ser
 		"storage_fs_dir", cfg.Storage.FS.Dir,
 		"scanners", images,
 		"check_runs", cfg.Alert.CheckRun.Enabled,
+		"tracing_endpoint", cfg.Tracing.Endpoint,
 	)
 	metricsMux := http.NewServeMux()
 	metricsMux.Handle("GET /metrics", measured.Handler())
-	return &service{handler: mux, metrics: metricsMux, queue: q, tokens: tokens, worker: worker, logger: logger}, nil
+	return &service{handler: mux, metrics: metricsMux, queue: q, tokens: tokens, worker: worker, tracer: tracer, logger: logger}, nil
 }
 
 // newTokenSources builds the installation token sources cfg chooses. For the
 // App, it signs one JWT before returning, so a key that cannot sign stops the
 // start instead of the first capture.
-func newTokenSources(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (tokenSources, error) {
+func newTokenSources(ctx context.Context, cfg *config.Settings, tracer *telemetry.Tracer, logger *slog.Logger) (tokenSources, error) {
 	var sources tokenSources
 	switch cfg.Token.Source {
 	case config.TokenSourceApp:
@@ -229,10 +246,12 @@ func newTokenSources(ctx context.Context, cfg *config.Settings, logger *slog.Log
 		if app.ClientID != "" {
 			issuer, issuedAs = ghkit.ClientID(app.ClientID), "client_id="+app.ClientID
 		}
+		hooks := ghkit.AuditTrace(logger)
+		tracer.TraceTokens(hooks)
 		ghApp, err := ghkit.New(issuer, signer,
 			ghkit.WithBaseURL(cfg.GitHub.APIURL),
 			ghkit.WithHTTPClient(&http.Client{Timeout: githubTimeout}),
-			ghkit.WithTrace(ghkit.AuditTrace(logger)))
+			ghkit.WithTrace(hooks))
 		if err != nil {
 			return sources, fmt.Errorf("token.app with github.api_url %q: %w", cfg.GitHub.APIURL, err)
 		}
@@ -322,6 +341,11 @@ func (s *service) serve(ctx context.Context, ln, metricsLn net.Listener, shutdow
 		stop()
 		<-captured
 		s.drop()
+		flushCtx, cancel := context.WithTimeout(context.Background(), flushTimeout)
+		defer cancel()
+		if err := s.tracer.Shutdown(flushCtx); err != nil {
+			s.logger.Warn("traces not sent", "error", err)
+		}
 	}()
 
 	srv, metricsSrv := s.server(s.handler), s.server(s.metrics)

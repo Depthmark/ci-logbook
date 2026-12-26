@@ -193,6 +193,37 @@ func TestLoad_AlertsAndMetrics(t *testing.T) {
 	}
 }
 
+func TestLoad_Tracing(t *testing.T) {
+	cfg, err := Load(writeFile(t, "logbook.yaml", minimal))
+	if err != nil || cfg.Tracing.Endpoint != "" || cfg.Tracing.SampleRatio != 1 {
+		t.Fatalf("defaults: got %+v, %v, want no collector and every job", cfg, err)
+	}
+	t.Setenv("LOGBOOK_TRACING_ENDPOINT", "http://tempo.monitoring:4318")
+	t.Setenv("LOGBOOK_TRACING_SAMPLE_RATIO", "0.1")
+	if cfg, err = Load(writeFile(t, "logbook.yaml", minimal)); err != nil || cfg.Tracing.Endpoint != "http://tempo.monitoring:4318" || cfg.Tracing.SampleRatio != 0.1 {
+		t.Fatalf("got %+v, %v, want the environment's", cfg, err)
+	}
+	for name, env := range map[string][2]string{
+		"no scheme":           {"tempo.monitoring:4318", "1"},
+		"gRPC":                {"grpc://tempo.monitoring:4317", "1"},
+		"no host":             {"http://", "1"},
+		"a password":          {"https://user:hunter2@tempo.example.com", "1"},
+		"a query":             {"https://tempo.example.com/?key=hunter2", "1"},
+		"no job":              {"", "0"},
+		"more than every job": {"", "1.5"},
+		"not a number":        {"", "NaN"},
+		"a word":              {"", "all"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("LOGBOOK_TRACING_ENDPOINT", env[0])
+			t.Setenv("LOGBOOK_TRACING_SAMPLE_RATIO", env[1])
+			if _, err := Load(writeFile(t, "logbook.yaml", minimal)); !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "hunter2") {
+				t.Errorf("got %v, want ErrInvalid, and no password", err)
+			}
+		})
+	}
+}
+
 func TestLoad_MissingFile(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
 		t.Fatal("got no error, want one")

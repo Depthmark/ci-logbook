@@ -145,6 +145,8 @@ type Result struct {
 	Image    string
 	Status   Status
 	Findings []Finding
+	// Took is how long after the start of the scan it came.
+	Took time.Duration
 	// Err is why Status is not StatusOK or StatusNone.
 	Err error
 }
@@ -337,13 +339,17 @@ func (r untilDone) Read(p []byte) (int, error) {
 func (p *Pool) collect(ctx context.Context, id string, report *Report) {
 	ctx, cancel := context.WithTimeoutCause(ctx, p.timeout, errNoReply)
 	defer cancel()
+	started := time.Now()
 	poll := time.NewTicker(pollEvery)
 	defer poll.Stop()
 	for {
 		left := 0
 		for i, s := range p.scanners {
 			r := &report.Results[i]
-			if r.Status == "" && !r.read(s.results, id) {
+			if r.Status != "" {
+				continue
+			}
+			if r.Took = time.Since(started); !r.read(s.results, id) {
 				left++
 			}
 		}

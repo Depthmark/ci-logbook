@@ -101,6 +101,8 @@ type Config struct {
 	// finish once its context ends.
 	StopTimeout time.Duration
 	Logger      *slog.Logger
+	// Tracer gets one trace per job.
+	Tracer *telemetry.Tracer
 	// LogTransport fetches logs from the addresses GitHub gives; nil is a
 	// transport of its own.
 	LogTransport http.RoundTripper
@@ -117,6 +119,7 @@ type Worker struct {
 	source      string
 	stopTimeout time.Duration
 	logger      *slog.Logger
+	tracer      *telemetry.Tracer
 	logs        *http.Client
 	maxLogBytes int64
 	downloads   chan struct{}
@@ -140,6 +143,8 @@ func New(cfg Config) (*Worker, error) {
 		return nil, fmt.Errorf("%w: the alerter is nil", ErrInvalidConfig)
 	case cfg.Logger == nil:
 		return nil, fmt.Errorf("%w: the logger is nil", ErrInvalidConfig)
+	case cfg.Tracer == nil:
+		return nil, fmt.Errorf("%w: the tracer is nil", ErrInvalidConfig)
 	case cfg.StopTimeout <= 0:
 		return nil, fmt.Errorf("%w: the stop timeout must be positive (got %s)", ErrInvalidConfig, cfg.StopTimeout)
 	}
@@ -157,6 +162,7 @@ func New(cfg Config) (*Worker, error) {
 		source:      source,
 		stopTimeout: cfg.StopTimeout,
 		logger:      cfg.Logger,
+		tracer:      cfg.Tracer,
 		logs:        newLogClient(cfg.LogTransport),
 		maxLogBytes: maxLogBytes,
 		downloads:   make(chan struct{}, maxDownloads),
@@ -194,7 +200,7 @@ func (w *Worker) Run(ctx context.Context) {
 			continue
 		}
 		jobs.Go(func() {
-			t := w.newTask(j)
+			work, t := w.newTask(work, j)
 			stored := w.capture(ctx, work, t)
 			t.captured = time.Since(t.started)
 			<-taken
@@ -213,29 +219,36 @@ func (w *Worker) Drop(ctx context.Context, j queue.Job) bool {
 	if j.Mode != string(policy.ModeRaw) {
 		return false
 	}
-	t := w.newTask(j)
+	ctx, t := w.newTask(ctx, j)
 	t.result = CodeStopped
 	t.finish(ctx)
 	return true
 }
 
-func (w *Worker) newTask(j queue.Job) *task {
-	return &task{Job: j, log: w.logger.With(telemetry.Job(j)...), started: time.Now()}
+// newTask returns the task of a job that left the queue, and the context its
+// spans start from. finish must end it.
+func (w *Worker) newTask(ctx context.Context, j queue.Job) (context.Context, *task) {
+	t := &task{Job: j, log: w.logger.With(telemetry.Job(j)...), started: time.Now()}
+	ctx, t.span = w.tracer.StartJob(ctx, j)
+	w.tracer.Record(ctx, "queue", j.ReceivedAt, t.started, nil)
+	return ctx, t
 }
 
 // finish logs the one line that says how t's job ended and where its time
-// went. It is a warning when there is no log to read.
+// went, and ends its trace with the same words. The line is a warning, and the
+// trace an error, when there is no log to read.
 func (t *task) finish(ctx context.Context) {
-	level := slog.LevelWarn
+	level, failure := slog.LevelWarn, errNoLog
 	args := []any{"result", t.result, "attempts", t.attempts, "queued_ms", t.started.Sub(t.ReceivedAt).Milliseconds(), "captured_ms", t.captured.Milliseconds()}
 	if t.result == ResultStored || t.result == ResultAlreadyStored {
-		level = slog.LevelInfo
+		level, failure = slog.LevelInfo, nil
 		args = append(args, "scan_status", string(t.scanStatus), "findings", t.findings, "scan_wait_ms", t.scanWait.Milliseconds(), "scanned_ms", t.scanned.Milliseconds())
 	}
 	if t.result == ResultStored {
 		args = append(args, "content_bytes", t.size)
 	}
 	t.log.Log(ctx, level, "job finished", args...)
+	t.span.End(failure, args...)
 }
 
 // capture stores t's log, trying again until it is stored, retryFor has
@@ -257,7 +270,7 @@ func (w *Worker) capture(ctx, work context.Context, t *task) bool {
 			return failed(CodeStopped)
 		}
 		t.attempts++
-		err := w.attempt(work, t)
+		err := w.tracer.Do(work, "attempt", func(ctx context.Context) error { return w.attempt(ctx, t) })
 		<-w.downloads
 
 		switch {
@@ -269,10 +282,10 @@ func (w *Worker) capture(ctx, work context.Context, t *task) bool {
 			return failed(CodeStopped, "error", err)
 		}
 
-		wait := delay
+		wait, why := delay, "retry wait"
 		if paused, ok := errors.AsType[*ratelimit.WaitError](err); ok {
 			// GitHub said when to come back: that time is not the job's.
-			wait = max(time.Until(paused.Until), 0)
+			wait, why = max(time.Until(paused.Until), 0), "github wait"
 			deadline = deadline.Add(wait)
 		} else {
 			delay = min(2*delay, maxRetry)
@@ -287,11 +300,28 @@ func (w *Worker) capture(ctx, work context.Context, t *task) bool {
 		}
 		wait = min(wait, left)
 		log.Debug("log not stored yet", "attempts", t.attempts, "retry_in", wait.String(), "error", err)
+		waiting := time.Now()
 		select {
 		case <-time.After(wait):
+			w.tracer.Record(work, why, waiting, time.Now(), nil)
 		case <-ctx.Done():
 			return failed(CodeStopped, "error", err)
 		}
+	}
+}
+
+// traceScan adds the spans of a scan asked for at asked: the wait for its turn,
+// then each scanner.
+func (w *Worker) traceScan(ctx context.Context, asked time.Time, report scan.Report) {
+	began := asked.Add(report.Waited)
+	for i, r := range report.Results {
+		if r.Status == scan.StatusNone {
+			return
+		}
+		if i == 0 {
+			w.tracer.Record(ctx, "scan wait", asked, began, nil)
+		}
+		w.tracer.Record(ctx, "scan", began, began.Add(r.Took), r.Err, "scanner", r.Scanner, "version", r.Version, "status", string(r.Status), "findings", len(r.Findings))
 	}
 }
 
@@ -299,8 +329,10 @@ func (w *Worker) capture(ctx, work context.Context, t *task) bool {
 // on to the alerter. A log already stored is scanned again: its delivery came
 // back, perhaps because logbook stopped before the first scan.
 func (w *Worker) scan(ctx, work context.Context, t *task) {
+	asked := time.Now()
 	report, err := w.scans.Scan(ctx, work, t.key)
 	t.scanWait, t.scanned = report.Waited, report.Took
+	w.traceScan(work, asked, report)
 	for _, r := range report.Results {
 		t.findings += len(r.Findings)
 		// One scanner that failed is what the closing line says of them all.
