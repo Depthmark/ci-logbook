@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -434,6 +436,99 @@ func TestRun_EachStoredLogIsScannedAndEachScannerLogged(t *testing.T) {
 			t.Errorf("got alerts about %v, want %v", alerts.got, want)
 		}
 	})
+}
+
+func TestRun_EachJobEndsWithOneLine(t *testing.T) {
+	logOf := func(g *fakeGitHub, last int64) *fakeGitHub {
+		g.log = func(w http.ResponseWriter, _ *http.Request, id string) {
+			time.Sleep(2 * time.Second)
+			if id == strconv.FormatInt(last, 10) {
+				_, _ = io.WriteString(w, strings.Repeat(rawText, 100))
+				return
+			}
+			_, _ = io.WriteString(w, rawText)
+		}
+		return g
+	}
+	scans := fakeScans(func(_, _ context.Context, key string) (scan.Report, error) {
+		time.Sleep(4 * time.Second)
+		return scan.Report{Object: key, Waited: 3 * time.Second, Took: time.Second, Results: []scan.Result{
+			{Scanner: "a", Status: scan.StatusOK, Findings: []scan.Finding{{Rule: "r"}, {Rule: "s"}}},
+			{Scanner: "b", Status: scan.StatusTimeout, Err: errors.New("no answer")},
+			{Scanner: "c", Status: scan.StatusOK, Findings: []scan.Finding{{Rule: "r"}}},
+		}}, nil
+	})
+	scanned := map[string]any{"scan_status": "timeout", "findings": 3.0, "scan_wait_ms": 3000.0, "scanned_ms": 1000.0}
+	unscanned := map[string]any{"scan_status": "none", "findings": 0.0, "scan_wait_ms": 0.0, "scanned_ms": 0.0}
+	missing := func(w http.ResponseWriter, _ string, _ int) { w.WriteHeader(http.StatusNotFound) }
+	tests := []struct {
+		name   string
+		github *fakeGitHub
+		setup  func(*fixture)
+		jobs   []int64
+		stop   bool // while the last job is under way
+		want   map[string]any
+		scan   map[string]any
+	}{
+		{name: "stored and scanned", github: logOf(&fakeGitHub{}, 0), setup: func(f *fixture) { f.worker.scans = scans }, jobs: []int64{44}, scan: scanned,
+			want: map[string]any{"level": "INFO", "result": "stored", "attempts": 1.0, "queued_ms": 5000.0, "captured_ms": 2000.0, "content_bytes": float64(len(rawText))}},
+		{name: "stored, with no scanner", github: logOf(&fakeGitHub{}, 0), jobs: []int64{44}, scan: unscanned,
+			want: map[string]any{"level": "INFO", "result": "stored", "attempts": 1.0, "content_bytes": float64(len(rawText))}},
+		{name: "already stored", github: logOf(&fakeGitHub{}, 0), jobs: []int64{44, 44}, scan: unscanned,
+			want: map[string]any{"level": "INFO", "result": "already_stored", "attempts": 1.0, "captured_ms": 0.0, "content_bytes": nil}},
+		{name: "never published", github: &fakeGitHub{address: missing}, jobs: []int64{44},
+			want: map[string]any{"level": "WARN", "result": "log_missing", "captured_ms": 1_800_000.0, "scan_status": nil, "content_bytes": nil}},
+		{name: "too large", github: logOf(&fakeGitHub{}, 44), setup: func(f *fixture) { f.worker.maxLogBytes = int64(len(rawText)) }, jobs: []int64{44},
+			want: map[string]any{"level": "WARN", "result": "log_too_large", "attempts": 1.0, "scan_status": nil}},
+		{name: "stopped", github: &fakeGitHub{address: missing}, jobs: []int64{44}, stop: true,
+			want: map[string]any{"level": "WARN", "result": "stopped", "attempts": 1.0, "scan_status": nil}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := inMemory(t, tt.github)
+				if tt.setup != nil {
+					tt.setup(f)
+				}
+				for i, id := range tt.jobs {
+					f.enqueue(t, job(id))
+					time.Sleep(5 * time.Second) // queued
+					stop := f.start(t)
+					synctest.Wait()
+					if !tt.stop {
+						time.Sleep(time.Hour)
+					}
+					stop()
+					if got := len(f.logs.lines(t, "job finished")); got != i+1 {
+						t.Fatalf("got %d closing lines after %d jobs:\n%s", got, i+1, f.logs)
+					}
+				}
+				line := f.logs.lines(t, "job finished")[len(tt.jobs)-1]
+				if line["delivery_id"] != "delivery-44" || line["trace_id"] != "trace-44" {
+					t.Errorf("got %v, want the job named", line)
+				}
+				maps.Copy(tt.want, tt.scan)
+				for key, want := range tt.want {
+					if line[key] != want {
+						t.Errorf("%s: got %v, want %v", key, line[key], want)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestDrop_NamesAJobWhoseLogIsLost(t *testing.T) {
+	f := inMemory(t, &fakeGitHub{})
+	metadata := job(45)
+	metadata.Mode = "metadata"
+	if !f.worker.Drop(t.Context(), job(44)) || f.worker.Drop(t.Context(), metadata) {
+		t.Error("only the job whose log was to be kept is lost")
+	}
+	got := f.logs.lines(t, "job finished")
+	if len(got) != 1 || got[0]["delivery_id"] != "delivery-44" || got[0]["result"] != "stopped" || got[0]["attempts"] != 0.0 || got[0]["level"] != "WARN" {
+		t.Errorf("got %v, want job 44 stopped", got)
+	}
 }
 
 func TestRun_StopFreesTheScansThatWaitAndGivesTheOthersTime(t *testing.T) {

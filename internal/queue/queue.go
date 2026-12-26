@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // maxCapacity bounds Memory. At about 1 KB a job, a million jobs is a
@@ -28,6 +29,11 @@ var ErrInvalidCapacity = errors.New("invalid queue capacity")
 type Job struct {
 	// DeliveryID is the X-GitHub-Delivery that brought the job.
 	DeliveryID string
+	// TraceID is the trace_id of the answer to that delivery, and of every
+	// log line about the job.
+	TraceID string
+	// ReceivedAt is when the delivery came.
+	ReceivedAt time.Time
 	// InstallationID is the App installation that can read the job's log.
 	InstallationID int64
 	// OwnerID and RepoID identify the repository for storage keys.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -11,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,12 +21,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/depthmark/ci-logbook/internal/config"
+	"github.com/depthmark/ci-logbook/internal/telemetry/telemetrytest"
 	"github.com/depthmark/ci-logbook/internal/token"
 )
 
@@ -269,6 +273,145 @@ func TestServe_SignedDeliveryThenStop(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("logs lack %s:\n%s", want, out)
 		}
+	}
+}
+
+// TestService_OneTraceIDFromDeliveryToAlert follows deliveries through the whole
+// service: one job is captured, scanned and alerted on, two are still queued
+// when it stops.
+func TestService_OneTraceIDFromDeliveryToAlert(t *testing.T) {
+	const leaked = "ghp_a_token_in_the_log"
+	body, err := os.ReadFile(filepath.Join("..", "..", "internal", "runner", "testdata", "hosted.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		Job struct {
+			ID      int64 `json:"id"`
+			RunID   int64 `json:"run_id"`
+			Attempt int64 `json:"run_attempt"`
+		} `json:"workflow_job"`
+		Repository struct {
+			ID    int64 `json:"id"`
+			Owner struct {
+				ID int64 `json:"id"`
+			} `json:"owner"`
+		} `json:"repository"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"token":"ghs_test","expires_at":"2099-01-01T00:00:00Z","permissions":{"actions":"read"},"repository_selection":"all"}`)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"id":`+r.PathValue("id")+`,"created_at":"2026-12-25T00:00:00Z"}`)
+	})
+	github := httptest.NewServer(mux)
+	defer github.Close()
+
+	spool, results := t.TempDir(), t.TempDir()
+	path := writeSetupWithToken(t, goodPolicy, "github:\n  api_url: "+github.URL+"\ntoken:\n  source: app\n  app:\n    id: 12345\n    private_key_file: "+writePEM(t)+
+		"\nscan:\n  spool_dir: "+spool+"\n  scanners:\n    - {name: fake, version: \"1\", image: \"example.com/fake@sha256:"+strings.Repeat("0", 64)+"\", results_dir: "+results+"}\n")
+	// The log is stored already, since GitHub's answer to a download is https.
+	object := filepath.Join(filepath.Dir(path), "storage", fmt.Sprintf("ops/v1/127.0.0.1/%d/%d/2026/12/run-%d.%d/job-%d/log.raw.gz",
+		payload.Repository.Owner.ID, payload.Repository.ID, payload.Job.RunID, payload.Job.Attempt, payload.Job.ID))
+	if err := os.MkdirAll(filepath.Dir(object), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	zip := gzip.NewWriter(&log)
+	_, _ = io.WriteString(zip, "TOKEN="+leaked+"\n")
+	_ = zip.Close()
+	if err := os.WriteFile(object, log.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	logs := &syncBuffer{}
+	svc, err := build(t.Context(), cfg, slog.New(slog.NewJSONHandler(logs, nil)))
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	deliver := func(id string) string {
+		t.Helper()
+		mac := hmac.New(sha256.New, []byte(secret))
+		mac.Write(body)
+		req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-GitHub-Event", "workflow_job")
+		req.Header.Set("X-GitHub-Delivery", id)
+		req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		rec := httptest.NewRecorder()
+		svc.handler.ServeHTTP(rec, req)
+		var answer map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil || rec.Code != http.StatusAccepted {
+			t.Fatalf("got %d %s, want 202", rec.Code, rec.Body)
+		}
+		return answer["trace_id"]
+	}
+
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	ran := make(chan struct{})
+	go func() { defer close(ran); svc.worker.Run(ctx) }()
+	traceOf := map[string]string{"captured": deliver("captured")}
+	for deadline := time.Now().Add(20 * time.Second); !strings.Contains(logs.String(), `"msg":"job finished"`); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the job never finished:\n%s", logs)
+		}
+		spooled, _ := filepath.Glob(filepath.Join(spool, "*.log"))
+		for _, p := range spooled { // the scanner
+			answer := `{"version":"2.1.0","runs":[{"results":[{"ruleId":"github-pat","message":{"text":"` + leaked + `"},"locations":[{"physicalLocation":{"region":{"startLine":1}}}]}]}]}`
+			name := filepath.Join(results, strings.TrimSuffix(filepath.Base(p), ".log"))
+			if err := errors.Join(os.WriteFile(name+".tmp", []byte(answer), 0o600), os.Rename(name+".tmp", name+".sarif")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	stop()
+	<-ran
+	traceOf["lost-1"], traceOf["lost-2"] = deliver("lost-1"), deliver("lost-2")
+	svc.drop()
+
+	telemetrytest.CheckLines(t, logs.String())
+	if strings.Contains(logs.String(), leaked) || strings.Contains(logs.String(), "ghs_test") {
+		t.Errorf("the log lines hold a secret:\n%s", logs)
+	}
+	said, ended := map[string][]string{}, map[string]any{}
+	for text := range strings.Lines(logs.String()) {
+		var line map[string]any
+		if err := json.Unmarshal([]byte(text), &line); err != nil {
+			t.Fatal(err)
+		}
+		id, _ := line["delivery_id"].(string)
+		if id == "" {
+			continue
+		}
+		if line["trace_id"] != traceOf[id] {
+			t.Errorf("delivery %s was answered trace_id %s, but its line says %s", id, traceOf[id], text)
+		}
+		said[id] = append(said[id], line["msg"].(string))
+		if line["msg"] == "job finished" {
+			ended[id] = line["result"]
+		}
+	}
+	if want := []string{"capture decided", "log already stored", "log scanned", "secret found in a job log", "job finished"}; !slices.Equal(said["captured"], want) {
+		t.Errorf("got lines %q, want %q", said["captured"], want)
+	}
+	for _, id := range []string{"lost-1", "lost-2"} {
+		if want := []string{"capture decided", "job finished"}; !slices.Equal(said[id], want) || ended[id] != "stopped" {
+			t.Errorf("%s: got lines %q and result %v, want %q and stopped", id, said[id], ended[id], want)
+		}
+	}
+	if !strings.Contains(logs.String(), `"msg":"queued jobs dropped at stop","jobs":2`) {
+		t.Errorf("the stop does not count the lost jobs:\n%s", logs)
 	}
 }
 

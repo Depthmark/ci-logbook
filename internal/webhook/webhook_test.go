@@ -20,12 +20,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	ghwebhook "github.com/depthmark/go-ghkit/webhook"
 
 	"github.com/depthmark/ci-logbook/internal/policy"
 	"github.com/depthmark/ci-logbook/internal/queue"
 	"github.com/depthmark/ci-logbook/internal/runner"
+	"github.com/depthmark/ci-logbook/internal/telemetry/telemetrytest"
 )
 
 const (
@@ -103,6 +105,7 @@ func newFixture(t *testing.T, q *fakeQueue) fixture {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(func() { telemetrytest.CheckLines(t, logs.String()) })
 	return fixture{handler: h, queue: q, logs: logs, policy: p}
 }
 
@@ -250,7 +253,12 @@ func TestWebhook_QueuesCompletedJob(t *testing.T) {
 				RunnerClass: "arc", Mode: "raw", Class: "ops", Rules: []string{"arc-raw", "default"}, Rule: "arc-raw",
 				PolicySHA256: f.policy.SHA256(),
 			}
-			if got := jobs[0]; !reflect.DeepEqual(got, want) {
+			got := jobs[0]
+			if got.TraceID != res.body["trace_id"] || time.Since(got.ReceivedAt) > time.Minute {
+				t.Errorf("got trace ID %q and time %s, want %q, which GitHub was given, and now", got.TraceID, got.ReceivedAt, res.body["trace_id"])
+			}
+			got.TraceID, got.ReceivedAt = "", time.Time{}
+			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("got job %+v, want %+v", got, want)
 			}
 
