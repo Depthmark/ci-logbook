@@ -137,6 +137,26 @@ func TestRun_StorageRefusesToStart(t *testing.T) {
 	}
 }
 
+func TestRun_ScanFolderRefusesToStart(t *testing.T) {
+	path := writeSetup(t, goodPolicy)
+	dir := filepath.Dir(path)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanSection := "scan:\n  spool_dir: " + dir + "\n  scanners:\n    - name: fake\n      version: \"1\"\n      image: example.com/fake@sha256:" + strings.Repeat("0", 64) + "\n      results_dir: " + dir + "/none\n"
+	if err := os.WriteFile(path, append(content, scanSection...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"-config", path}, &stdout, &stderr); code != 1 {
+		t.Fatalf("got exit code %d, want 1", code)
+	}
+	if !strings.Contains(stdout.String(), "scan.scanners[0].results_dir: ") {
+		t.Fatalf("got %s, want the setting named", stdout.String())
+	}
+}
+
 func TestRun_BadFlag(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(t.Context(), []string{"-nope"}, &stdout, &stderr); code != 2 {
@@ -178,10 +198,14 @@ func TestServe_SignedDeliveryThenStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	metricsLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	served := make(chan error, 1)
-	go func() { served <- svc.serve(ctx, ln, time.Second) }()
+	go func() { served <- svc.serve(ctx, ln, metricsLn, time.Second) }()
 
 	body, err := os.ReadFile(filepath.Join("..", "..", "internal", "runner", "testdata", "hosted.json"))
 	if err != nil {
@@ -225,6 +249,17 @@ func TestServe_SignedDeliveryThenStop(t *testing.T) {
 		t.Fatalf("GitHub was asked for the run with %q, want the installation's token", got)
 	}
 
+	for addr, want := range map[string]int{metricsLn.Addr().String(): http.StatusOK, ln.Addr().String(): http.StatusNotFound} {
+		resp, err := client.Get("http://" + addr + "/metrics")
+		if err != nil {
+			t.Fatalf("GET /metrics: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("GET /metrics on %s: got %d, want %d: the metrics have a port of their own", addr, resp.StatusCode, want)
+		}
+	}
+
 	cancel()
 	if err := <-served; err != nil {
 		t.Fatalf("serve: %v", err)
@@ -262,8 +297,15 @@ func TestBuild_AppSourceWithPEM(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
-	if _, ok := svc.tokens.(*token.AppSource); !ok {
-		t.Fatalf("got %T, want *token.AppSource", svc.tokens)
+	if _, ok := svc.tokens.logs.(*token.AppSource); !ok {
+		t.Fatalf("got %T, want *token.AppSource", svc.tokens.logs)
+	}
+	if svc.tokens.checks != nil {
+		t.Fatalf("got %T that writes check runs, want none unless the operator turns them on", svc.tokens.checks)
+	}
+	cfg.Alert.CheckRun.Enabled = true
+	if svc, err = build(t.Context(), cfg, slog.New(slog.NewJSONHandler(logs, nil))); err != nil || svc.tokens.checks == nil || svc.tokens.checks == svc.tokens.logs {
+		t.Fatalf("with check runs on: got %+v, %v, want a source of their own", svc, err)
 	}
 	if !strings.Contains(logs.String(), `"msg":"token source ready","source":"app","issuer":"app_id=12345"`) {
 		t.Fatalf("got logs %s", logs.String())

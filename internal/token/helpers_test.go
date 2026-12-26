@@ -61,12 +61,20 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			_, _ = io.WriteString(w, `{"message":"There is at least one permission the installation lacks"}`)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		answer := map[string]any{
 			"token":                appToken,
 			"expires_at":           time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 			"permissions":          granted,
 			"repository_selection": "all",
-		})
+		}
+		if names, ok := body["repositories"].([]any); ok {
+			repos := make([]map[string]any, 0, len(names))
+			for i, name := range names {
+				repos = append(repos, map[string]any{"id": i + 1, "name": name})
+			}
+			answer["repository_selection"], answer["repositories"] = "selected", repos
+		}
+		_ = json.NewEncoder(w).Encode(answer)
 	})
 	mux.HandleFunc("DELETE /installation/token", func(w http.ResponseWriter, _ *http.Request) {
 		f.revokes.Add(1)

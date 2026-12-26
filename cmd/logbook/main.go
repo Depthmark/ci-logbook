@@ -1,7 +1,8 @@
 // Command logbook receives the workflow_job deliveries of the logbook GitHub
 // App, verifies each signature, decides from the capture policy which job logs
-// to keep, and stores those once. It exits non-zero, naming the setting, on
-// any configuration or policy error.
+// to keep, stores those once, has the configured secret scanners read them, and
+// alerts on what they find. It exits non-zero, naming the setting, on any
+// configuration or policy error.
 package main
 
 import (
@@ -23,11 +24,14 @@ import (
 	"github.com/depthmark/go-ghkit/azure"
 	ghwebhook "github.com/depthmark/go-ghkit/webhook"
 
+	"github.com/depthmark/ci-logbook/internal/alert"
 	"github.com/depthmark/ci-logbook/internal/capture"
 	"github.com/depthmark/ci-logbook/internal/config"
+	"github.com/depthmark/ci-logbook/internal/metrics"
 	"github.com/depthmark/ci-logbook/internal/policy"
 	"github.com/depthmark/ci-logbook/internal/queue"
 	"github.com/depthmark/ci-logbook/internal/runner"
+	"github.com/depthmark/ci-logbook/internal/scan"
 	"github.com/depthmark/ci-logbook/internal/sink/fs"
 	"github.com/depthmark/ci-logbook/internal/token"
 	"github.com/depthmark/ci-logbook/internal/webhook"
@@ -80,13 +84,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		logger.Error("startup refused", "error", err)
 		return 1
 	}
-	addr := net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.Port))
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		logger.Error("listen failed", "addr", addr, "error", err)
-		return 1
+	var listeners [2]net.Listener
+	for i, port := range []int{cfg.Server.Port, cfg.Metrics.Port} {
+		addr := net.JoinHostPort(cfg.Server.Host, strconv.Itoa(port))
+		if listeners[i], err = net.Listen("tcp", addr); err != nil {
+			logger.Error("listen failed", "addr", addr, "error", err)
+			return 1
+		}
 	}
-	if err := svc.serve(ctx, ln, cfg.Server.ShutdownTimeout); err != nil {
+	if err := svc.serve(ctx, listeners[0], listeners[1], cfg.Server.ShutdownTimeout); err != nil {
 		logger.Error("server stopped with an error", "error", err)
 		return 1
 	}
@@ -96,15 +102,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 // service is logbook, built and not yet serving.
 type service struct {
 	handler http.Handler
+	metrics http.Handler
 	queue   *queue.Memory
-	tokens  token.Source
+	tokens  tokenSources
 	worker  *capture.Worker
 	logger  *slog.Logger
 }
 
+// tokenSources is one token.Source for each thing logbook does on GitHub.
+type tokenSources struct {
+	logs token.Source
+	// checks is nil unless alert.check_run is on.
+	checks token.Source
+}
+
 // build connects every component from cfg. It is the composition root.
 func build(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (*service, error) {
-	tokens, err := newTokenSource(ctx, cfg, logger)
+	tokens, err := newTokenSources(ctx, cfg, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -132,10 +146,32 @@ func build(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (*ser
 	if err != nil {
 		return nil, fmt.Errorf("storage.fs.dir: %w", err)
 	}
+	scans, err := scan.New(cfg.Scan.Config(), store)
+	if err != nil {
+		return nil, fmt.Errorf("scan.%w", err)
+	}
+	scanners := make([]string, 0, len(cfg.Scan.Scanners))
+	images := make([]string, 0, len(cfg.Scan.Scanners))
+	for _, s := range cfg.Scan.Scanners {
+		scanners = append(scanners, s.Name)
+		images = append(images, s.Name+"="+s.Image)
+	}
+	measured := metrics.New(scanners)
+	alerts, err := alert.New(alert.Config{
+		Metrics:   measured,
+		Logger:    logger,
+		CheckRuns: tokens.checks,
+		APIURL:    cfg.GitHub.APIURL,
+	})
+	if err != nil {
+		return nil, err
+	}
 	worker, err := capture.New(capture.Config{
 		Queue:       q,
-		Tokens:      tokens,
+		Tokens:      tokens.logs,
 		Sink:        store,
+		Scans:       scans,
+		Alerts:      alerts,
 		APIURL:      cfg.GitHub.APIURL,
 		StopTimeout: cfg.Server.ShutdownTimeout,
 		Logger:      logger,
@@ -169,20 +205,25 @@ func build(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (*ser
 		"max_body_bytes", cfg.Webhook.MaxBodyBytes,
 		"queue_capacity", q.Cap(),
 		"storage_fs_dir", cfg.Storage.FS.Dir,
+		"scanners", images,
+		"check_runs", cfg.Alert.CheckRun.Enabled,
 	)
-	return &service{handler: mux, queue: q, tokens: tokens, worker: worker, logger: logger}, nil
+	metricsMux := http.NewServeMux()
+	metricsMux.Handle("GET /metrics", measured.Handler())
+	return &service{handler: mux, metrics: metricsMux, queue: q, tokens: tokens, worker: worker, logger: logger}, nil
 }
 
-// newTokenSource builds the installation token source cfg chooses. For the
+// newTokenSources builds the installation token sources cfg chooses. For the
 // App, it signs one JWT before returning, so a key that cannot sign stops the
 // start instead of the first capture.
-func newTokenSource(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (token.Source, error) {
+func newTokenSources(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (tokenSources, error) {
+	var sources tokenSources
 	switch cfg.Token.Source {
 	case config.TokenSourceApp:
 		app := cfg.Token.App
 		signer, err := newSigner(app)
 		if err != nil {
-			return nil, err
+			return sources, err
 		}
 		issuer, issuedAs := ghkit.AppID(app.ID), "app_id="+strconv.FormatInt(app.ID, 10)
 		if app.ClientID != "" {
@@ -193,38 +234,50 @@ func newTokenSource(ctx context.Context, cfg *config.Settings, logger *slog.Logg
 			ghkit.WithHTTPClient(&http.Client{Timeout: githubTimeout}),
 			ghkit.WithTrace(ghkit.AuditTrace(logger)))
 		if err != nil {
-			return nil, fmt.Errorf("token.app with github.api_url %q: %w", cfg.GitHub.APIURL, err)
+			return sources, fmt.Errorf("token.app with github.api_url %q: %w", cfg.GitHub.APIURL, err)
 		}
 		primeCtx, cancel := context.WithTimeout(ctx, primeTimeout)
 		defer cancel()
 		if err := ghApp.Prime(primeCtx); err != nil {
-			return nil, fmt.Errorf("token.app: the App key cannot sign: %w", err)
+			return sources, fmt.Errorf("token.app: the App key cannot sign: %w", err)
 		}
-		src, err := token.NewAppSource(ghApp, nil)
-		if err != nil {
-			return nil, fmt.Errorf("token.app: %w", err)
+		if sources.logs, err = token.NewAppSource(ghApp, token.ReadLogs, nil); err != nil {
+			return sources, fmt.Errorf("token.app: %w", err)
+		}
+		if cfg.Alert.CheckRun.Enabled {
+			if sources.checks, err = token.NewAppSource(ghApp, token.WriteChecks, nil); err != nil {
+				return sources, fmt.Errorf("alert.check_run: %w", err)
+			}
 		}
 		logger.Info("token source ready", "source", config.TokenSourceApp, "issuer", issuedAs, "github_api_url", cfg.GitHub.APIURL)
-		return src, nil
+		return sources, nil
 	case config.TokenSourceSTS:
 		sts := cfg.Token.STS
-		src, err := token.NewSTSSource(token.STSConfig{
-			URL:       sts.URL,
-			Identity:  sts.Identity,
-			App:       sts.App,
-			TokenFile: sts.TokenFile,
-			APIURL:    cfg.GitHub.APIURL,
-			Client:    &http.Client{Timeout: githubTimeout},
-		})
-		if err != nil {
-			return nil, fmt.Errorf("token.sts: %w", err)
+		stsConfig := token.STSConfig{
+			URL:        sts.URL,
+			Identity:   sts.Identity,
+			Permission: token.ReadLogs,
+			App:        sts.App,
+			TokenFile:  sts.TokenFile,
+			APIURL:     cfg.GitHub.APIURL,
+			Client:     &http.Client{Timeout: githubTimeout},
+		}
+		var err error
+		if sources.logs, err = token.NewSTSSource(stsConfig); err != nil {
+			return sources, fmt.Errorf("token.sts: %w", err)
+		}
+		if cfg.Alert.CheckRun.Enabled {
+			stsConfig.Identity, stsConfig.Permission = cfg.Alert.CheckRun.STSIdentity, token.WriteChecks
+			if sources.checks, err = token.NewSTSSource(stsConfig); err != nil {
+				return sources, fmt.Errorf("alert.check_run.sts_identity: %w", err)
+			}
 		}
 		logger.Info("token source ready", "source", config.TokenSourceSTS, "sts_url", sts.URL, "identity", sts.Identity, "github_api_url", cfg.GitHub.APIURL)
-		return src, nil
+		return sources, nil
 	default:
 		// config.Validate refuses any other value; this keeps a new one
 		// from passing silently.
-		return nil, fmt.Errorf("token.source %q has no implementation", cfg.Token.Source)
+		return sources, fmt.Errorf("token.source %q has no implementation", cfg.Token.Source)
 	}
 }
 
@@ -255,9 +308,10 @@ func newSigner(app config.AppTokenConfig) (ghkit.Signer, error) {
 	return key, nil
 }
 
-// serve answers on ln and stores logs until ctx ends, then stops taking
-// requests and jobs, and waits up to shutdownTimeout for those in flight.
-func (s *service) serve(ctx context.Context, ln net.Listener, shutdownTimeout time.Duration) error {
+// serve answers on ln, and on metricsLn for the metrics, and stores logs until
+// ctx ends. It then stops taking requests and jobs, waits up to
+// shutdownTimeout for those in flight, and stops the metrics last.
+func (s *service) serve(ctx context.Context, ln, metricsLn net.Listener, shutdownTimeout time.Duration) error {
 	ctx, stop := context.WithCancel(ctx)
 	captured := make(chan struct{})
 	go func() {
@@ -266,21 +320,19 @@ func (s *service) serve(ctx context.Context, ln net.Listener, shutdownTimeout ti
 	}()
 	defer func() { stop(); <-captured }()
 
-	srv := &http.Server{
-		Handler:           s.handler,
-		ReadHeaderTimeout: readHeaderTimeout,
-		ReadTimeout:       readTimeout,
-		WriteTimeout:      writeTimeout,
-		IdleTimeout:       idleTimeout,
-		ErrorLog:          slog.NewLogLogger(s.logger.Handler(), slog.LevelWarn),
-	}
-	served := make(chan error, 1)
+	srv, metricsSrv := s.server(s.handler), s.server(s.metrics)
+	served, metricsServed := make(chan error, 1), make(chan error, 1)
+	go func() { metricsServed <- metricsSrv.Serve(metricsLn) }()
+	defer func() { _ = metricsSrv.Close() }()
 	go func() { served <- srv.Serve(ln) }()
-	s.logger.Info("logbook listening", "addr", ln.Addr().String())
+	s.logger.Info("logbook listening", "addr", ln.Addr().String(), "metrics_addr", metricsLn.Addr().String())
 
 	select {
 	case err := <-served:
 		return fmt.Errorf("serving: %w", err)
+	case err := <-metricsServed:
+		_ = srv.Close()
+		return fmt.Errorf("serving the metrics: %w", err)
 	case <-ctx.Done():
 	}
 	// The request context is gone: a stop must still drain what is in flight.
@@ -300,6 +352,17 @@ func (s *service) serve(ctx context.Context, ln net.Listener, shutdownTimeout ti
 	}
 	s.logger.Info("logbook stopped")
 	return nil
+}
+
+func (s *service) server(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
+		ErrorLog:          slog.NewLogLogger(s.logger.Handler(), slog.LevelWarn),
+	}
 }
 
 func statusOK(w http.ResponseWriter, _ *http.Request) {

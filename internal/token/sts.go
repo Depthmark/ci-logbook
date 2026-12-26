@@ -76,6 +76,8 @@ type STSConfig struct {
 	URL string
 	// Identity selects the trust policy, {app}/{identity}.sts.yaml.
 	Identity string
+	// Permission is what each token asks for. The policy must allow it.
+	Permission Permission
 	// App names github-sts's App; empty for its only one.
 	App string
 	// TokenFile holds the projected service-account token logbook presents.
@@ -100,6 +102,7 @@ type STSConfig struct {
 type STSSource struct {
 	exchangeURL *url.URL
 	identity    string
+	permission  Permission
 	app         string
 	tokenFile   string
 	api         *url.URL
@@ -133,6 +136,9 @@ func NewSTSSource(cfg STSConfig) (*STSSource, error) {
 	case cfg.Client == nil || cfg.Client.Timeout <= 0:
 		return nil, fmt.Errorf("%w: the github-sts client needs a Timeout", ErrInvalidConfig)
 	}
+	if err := cfg.Permission.validate(); err != nil {
+		return nil, err
+	}
 	client := *cfg.Client
 	// The token must come from the host configured, never one a redirect
 	// names (http/4).
@@ -144,6 +150,7 @@ func NewSTSSource(cfg STSConfig) (*STSSource, error) {
 	s := &STSSource{
 		exchangeURL: stsURL.JoinPath("sts", "exchange"),
 		identity:    cfg.Identity,
+		permission:  cfg.Permission,
 		app:         cfg.App,
 		tokenFile:   cfg.TokenFile,
 		api:         api,
@@ -218,7 +225,7 @@ func (s *STSSource) exchange(ctx context.Context, scope string) (ghkit.Token, er
 		return ghkit.Token{}, err
 	}
 	u := *s.exchangeURL
-	q := url.Values{"scope": {scope}, "identity": {s.identity}, "permission": {"actions:read"}}
+	q := url.Values{"scope": {scope}, "identity": {s.identity}, "permission": {s.permission.String()}}
 	if s.app != "" {
 		q.Set("app", s.app)
 	}
@@ -256,7 +263,7 @@ func (s *STSSource) exchange(ctx context.Context, scope string) (ghkit.Token, er
 	case !strings.EqualFold(out.Scope, scope):
 		return ghkit.Token{}, fmt.Errorf("%w: github-sts answered for another repository", ErrUnexpectedResponse)
 	}
-	if err := checkGrant(out.Permissions); err != nil {
+	if err := s.permission.checkGrant(out.Permissions); err != nil {
 		// Out of task 0002's scope to revoke: the token expires within an
 		// hour, and it never leaves this function.
 		return ghkit.Token{}, fmt.Errorf("github-sts token for %s: %w", scope, err)

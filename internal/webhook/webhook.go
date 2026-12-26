@@ -63,6 +63,12 @@ var (
 	// path segments, so a "/" or ".." must never get that far (security/2).
 	ownerPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$`)
 	repoPattern  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+
+	// shaPattern, jobURLPattern and visibilityPattern bound the fields an
+	// alert writes to GitHub. The URL has no character Markdown reads.
+	shaPattern        = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+	jobURLPattern     = regexp.MustCompile(`^https://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?/[A-Za-z0-9._/-]{1,512}$`)
+	visibilityPattern = regexp.MustCompile(`^(public|private|internal)$`)
 )
 
 // Enqueuer is the part of queue.Queue the endpoint uses.
@@ -131,7 +137,7 @@ func (e *endpoint) deliver(w http.ResponseWriter, r *http.Request, d ghwebhook.D
 		return
 	}
 	if ev.GetAction() != actionCompleted {
-		log.DebugContext(ctx, "webhook action ignored", "action", truncate(ev.GetAction()))
+		log.DebugContext(ctx, "webhook action ignored", "action", truncate(ev.GetAction(), maxLoggedLen))
 		writeStatus(w, StatusIgnored, traceID)
 		return
 	}
@@ -227,6 +233,10 @@ func jobFrom(ev *github.WorkflowJobEvent) (queue.Job, runner.Job, error) {
 		RunID:          wj.GetRunID(),
 		RunAttempt:     wj.GetRunAttempt(),
 		JobID:          wj.GetID(),
+		HeadSHA:        shaPattern.FindString(wj.GetHeadSHA()),
+		JobName:        truncate(wj.GetName(), maxJobNameLen),
+		JobURL:         jobURLPattern.FindString(wj.GetHTMLURL()),
+		Visibility:     visibilityPattern.FindString(repo.GetVisibility()),
 	}
 	return job, runner.FromWorkflowJob(wj), nil
 }
@@ -274,11 +284,13 @@ func newTraceID() string {
 // (observability/5).
 const maxLoggedLen = 64
 
-// truncate cuts s to maxLoggedLen bytes, dropping a character the cut
-// splits.
-func truncate(s string) string {
-	if len(s) <= maxLoggedLen {
+// maxJobNameLen caps a job's name, which its workflow chooses freely.
+const maxJobNameLen = 100
+
+// truncate cuts s to limit bytes, dropping a character the cut splits.
+func truncate(s string, limit int) string {
+	if len(s) <= limit {
 		return s
 	}
-	return strings.ToValidUTF8(s[:maxLoggedLen], "")
+	return strings.ToValidUTF8(s[:limit], "")
 }
