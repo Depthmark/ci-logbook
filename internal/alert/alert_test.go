@@ -18,6 +18,7 @@ import (
 	"github.com/depthmark/ci-logbook/internal/metrics"
 	"github.com/depthmark/ci-logbook/internal/queue"
 	"github.com/depthmark/ci-logbook/internal/scan"
+	"github.com/depthmark/ci-logbook/internal/telemetry/telemetrytest"
 	"github.com/depthmark/ci-logbook/internal/token"
 )
 
@@ -25,7 +26,7 @@ const sha = "3484a3fb816e0859fd6e1cea078d76385ff50625"
 
 func job(id int64) queue.Job {
 	return queue.Job{
-		DeliveryID: "delivery-1", InstallationID: 7, OwnerID: 11, RepoID: 22, Owner: "octo-org", Repo: "octo-repo",
+		DeliveryID: "delivery-1", TraceID: "trace-1", InstallationID: 7, OwnerID: 11, RepoID: 22, Owner: "octo-org", Repo: "octo-repo",
 		RunID: 33, RunAttempt: 2, JobID: id, HeadSHA: sha, JobName: "build",
 		JobURL: "https://github.com/octo-org/octo-repo/actions/runs/33/job/44", Visibility: "private",
 	}
@@ -113,6 +114,7 @@ func newFixture(t *testing.T, checkRuns bool) *fixture {
 	if f.alerter, err = New(cfg); err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(func() { telemetrytest.CheckLines(t, f.logs.String()) })
 	return f
 }
 
@@ -200,7 +202,7 @@ func TestAlert_EventNamesTheJobAndTheFindings(t *testing.T) {
 		t.Fatalf("got %d events, want 1", len(events))
 	}
 	for field, want := range map[string]any{
-		"event": "depthmark.logbook.security", "level": "WARN", "delivery_id": "delivery-1", "owner": "octo-org", "repo": "octo-repo", "repo_id": 22.0,
+		"event": "depthmark.logbook.security", "level": "WARN", "trace_id": "trace-1", "delivery_id": "delivery-1", "owner": "octo-org", "repo": "octo-repo", "repo_id": 22.0,
 		"run_id": 33.0, "run_attempt": 2.0, "job_id": 44.0, "job_name": "build", "visibility": "private", "key": "ops/v1/key", "count": 2.0,
 	} {
 		if events[0][field] != want {

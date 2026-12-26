@@ -318,7 +318,11 @@ func (s *service) serve(ctx context.Context, ln, metricsLn net.Listener, shutdow
 		defer close(captured)
 		s.worker.Run(ctx)
 	}()
-	defer func() { stop(); <-captured }()
+	defer func() {
+		stop()
+		<-captured
+		s.drop()
+	}()
 
 	srv, metricsSrv := s.server(s.handler), s.server(s.metrics)
 	served, metricsServed := make(chan error, 1), make(chan error, 1)
@@ -345,13 +349,28 @@ func (s *service) serve(ctx context.Context, ln, metricsLn net.Listener, shutdow
 		return fmt.Errorf("serving: %w", err)
 	}
 	<-captured
-	if n := s.queue.Len(); n > 0 {
-		// The queue has no storage until a Postgres queue: these must be
-		// redelivered.
-		s.logger.Warn("queued jobs dropped at stop", "jobs", n)
-	}
+	s.drop()
 	s.logger.Info("logbook stopped")
 	return nil
+}
+
+// drop names each job the queue still holds once the worker has stopped. The
+// queue has no storage until a Postgres queue: these must be redelivered.
+func (s *service) drop() {
+	ctx, n := context.Background(), 0
+	for s.queue.Len() > 0 {
+		j, err := s.queue.Dequeue(ctx)
+		if err != nil {
+			s.logger.Error("queued jobs not named", "jobs", s.queue.Len(), "error", err)
+			break
+		}
+		if s.worker.Drop(ctx, j) {
+			n++
+		}
+	}
+	if n > 0 {
+		s.logger.Warn("queued jobs dropped at stop", "jobs", n)
+	}
 }
 
 func (s *service) server(h http.Handler) *http.Server {

@@ -18,6 +18,7 @@ import (
 	"github.com/google/go-github/v93/github"
 
 	"github.com/depthmark/ci-logbook/internal/queue"
+	"github.com/depthmark/ci-logbook/internal/scan"
 	"github.com/depthmark/ci-logbook/internal/sink"
 	"github.com/depthmark/ci-logbook/internal/token"
 )
@@ -48,6 +49,17 @@ type task struct {
 	log *slog.Logger
 	// key is where its log goes, once its run was read.
 	key string
+
+	// What "job finished" says. captured runs from started, when the job left
+	// the queue, until its log was stored or given up.
+	result            string
+	attempts          int
+	size              int64
+	started           time.Time
+	captured          time.Duration
+	scanStatus        scan.Status
+	findings          int
+	scanWait, scanned time.Duration
 }
 
 // attempt stores t's log, or returns why it could not.
@@ -65,6 +77,7 @@ func (w *Worker) attempt(ctx context.Context, t *task) error {
 	}
 	if object, err := w.sink.Open(ctx, t.key); err == nil {
 		_ = object.Close()
+		t.result = ResultAlreadyStored
 		t.log.Info("log already stored", "key", t.key)
 		return nil
 	} else if !errors.Is(err, sink.ErrNotExist) {
@@ -216,11 +229,13 @@ func (w *Worker) store(ctx context.Context, t *task, address *url.URL) error {
 	<-compressed
 	switch {
 	case errors.Is(err, sink.ErrExists):
+		t.result = ResultAlreadyStored
 		t.log.Info("log already stored", "key", t.key)
 		return nil
 	case err != nil:
 		return fmt.Errorf("storing the log: %w", err)
 	}
+	t.result, t.size = ResultStored, raw.size
 	t.log.Info("log stored",
 		"key", t.key,
 		"content_sha256", raw.sha256,

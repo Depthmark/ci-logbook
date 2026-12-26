@@ -20,6 +20,7 @@ import (
 	"github.com/depthmark/ci-logbook/internal/queue"
 	"github.com/depthmark/ci-logbook/internal/scan"
 	sinkfs "github.com/depthmark/ci-logbook/internal/sink/fs"
+	"github.com/depthmark/ci-logbook/internal/telemetry/telemetrytest"
 	"github.com/depthmark/ci-logbook/internal/token"
 )
 
@@ -31,7 +32,7 @@ const (
 
 func job(id int64) queue.Job {
 	return queue.Job{
-		DeliveryID: fmt.Sprintf("delivery-%d", id), InstallationID: 7,
+		DeliveryID: fmt.Sprintf("delivery-%d", id), TraceID: fmt.Sprintf("trace-%d", id), ReceivedAt: time.Now(), InstallationID: 7,
 		OwnerID: 11, RepoID: 22, Owner: "octo-org", Repo: "octo-repo",
 		RunID: 33, RunAttempt: 2, JobID: id,
 		Mode: "raw", Class: "ops",
@@ -202,6 +203,15 @@ func newFixture(t *testing.T, api, logHost http.RoundTripper) *fixture {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(func() {
+		logs := f.logs.String()
+		telemetrytest.CheckLines(t, logs)
+		for _, secret := range []string{"ghs_test", "do-not-log-me", "Current runner version"} {
+			if strings.Contains(logs, secret) {
+				t.Errorf("the log lines hold %q", secret)
+			}
+		}
+	})
 	return f
 }
 

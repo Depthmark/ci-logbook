@@ -7,7 +7,8 @@
 // Every job it takes ends in one log line: "log stored", "log already
 // stored", or "log not stored" with a code. Each scanner then adds one: "log
 // scanned", or "log not scanned" with a status, and an alert.Alerter tells who
-// must know. No scan or alert delays or undoes the storage of a log.
+// must know. No scan or alert delays or undoes the storage of a log. Whatever
+// became of it, each job ends with one line, "job finished".
 package capture
 
 import (
@@ -25,6 +26,7 @@ import (
 	"github.com/depthmark/ci-logbook/internal/queue"
 	"github.com/depthmark/ci-logbook/internal/scan"
 	"github.com/depthmark/ci-logbook/internal/sink"
+	"github.com/depthmark/ci-logbook/internal/telemetry"
 	"github.com/depthmark/ci-logbook/internal/token"
 )
 
@@ -55,6 +57,12 @@ const (
 	// CodeStopped is a job logbook had not finished when it stopped. Its
 	// delivery must be redelivered from GitHub.
 	CodeStopped = "stopped"
+)
+
+// The results of "job finished" for a stored log. Any other is a code above.
+const (
+	ResultStored        = "stored"
+	ResultAlreadyStored = "already_stored"
 )
 
 // ErrInvalidConfig marks a Config New refuses.
@@ -186,42 +194,79 @@ func (w *Worker) Run(ctx context.Context) {
 			continue
 		}
 		jobs.Go(func() {
-			t := w.capture(ctx, work, j)
+			t := w.newTask(j)
+			stored := w.capture(ctx, work, t)
+			t.captured = time.Since(t.started)
 			<-taken
-			if t != nil {
+			if stored {
 				w.scan(ctx, work, t)
 			}
+			t.finish(work)
 		})
 	}
 }
 
-// capture stores j's log, trying again until it is stored, retryFor has
-// passed or ctx ends. The attempts run on work. It returns the task of a log
-// that is stored, by it or before it, and nil for one that is not.
-func (w *Worker) capture(ctx, work context.Context, j queue.Job) *task {
-	log := w.logger.With("delivery_id", j.DeliveryID, "repo_id", j.RepoID, "run_id", j.RunID, "run_attempt", j.RunAttempt, "job_id", j.JobID)
-	t := &task{Job: j, log: log}
+// Drop logs that j, still in the queue when logbook stopped, is lost until its
+// delivery is redelivered. It reports false for a job whose log was not to be
+// kept, which loses nothing.
+func (w *Worker) Drop(ctx context.Context, j queue.Job) bool {
+	if j.Mode != string(policy.ModeRaw) {
+		return false
+	}
+	t := w.newTask(j)
+	t.result = CodeStopped
+	t.finish(ctx)
+	return true
+}
+
+func (w *Worker) newTask(j queue.Job) *task {
+	return &task{Job: j, log: w.logger.With(telemetry.Job(j)...), started: time.Now()}
+}
+
+// finish logs the one line that says how t's job ended and where its time
+// went. It is a warning when there is no log to read.
+func (t *task) finish(ctx context.Context) {
+	level := slog.LevelWarn
+	args := []any{"result", t.result, "attempts", t.attempts, "queued_ms", t.started.Sub(t.ReceivedAt).Milliseconds(), "captured_ms", t.captured.Milliseconds()}
+	if t.result == ResultStored || t.result == ResultAlreadyStored {
+		level = slog.LevelInfo
+		args = append(args, "scan_status", string(t.scanStatus), "findings", t.findings, "scan_wait_ms", t.scanWait.Milliseconds(), "scanned_ms", t.scanned.Milliseconds())
+	}
+	if t.result == ResultStored {
+		args = append(args, "content_bytes", t.size)
+	}
+	t.log.Log(ctx, level, "job finished", args...)
+}
+
+// capture stores t's log, trying again until it is stored, retryFor has
+// passed or ctx ends. The attempts run on work. It reports whether the log is
+// stored, by it or before it, and sets t's result.
+func (w *Worker) capture(ctx, work context.Context, t *task) bool {
+	log := t.log
+	failed := func(code string, args ...any) bool {
+		t.result = code
+		log.Error("log not stored", append([]any{"code", code, "attempts", t.attempts}, args...)...)
+		return false
+	}
 	deadline := time.Now().Add(retryFor)
 	delay := firstRetry
-	for attempt := 1; ; attempt++ {
+	for {
 		select {
 		case w.downloads <- struct{}{}:
 		case <-ctx.Done():
-			log.Error("log not stored", "code", CodeStopped, "attempts", attempt-1)
-			return nil
+			return failed(CodeStopped)
 		}
+		t.attempts++
 		err := w.attempt(work, t)
 		<-w.downloads
 
 		switch {
 		case err == nil:
-			return t
+			return true
 		case errors.Is(err, errTooLarge):
-			log.Error("log not stored", "code", CodeTooLarge, "attempts", attempt, "error", err)
-			return nil
+			return failed(CodeTooLarge, "error", err)
 		case ctx.Err() != nil:
-			log.Error("log not stored", "code", CodeStopped, "attempts", attempt, "error", err)
-			return nil
+			return failed(CodeStopped, "error", err)
 		}
 
 		wait := delay
@@ -238,16 +283,14 @@ func (w *Worker) capture(ctx, work context.Context, j queue.Job) *task {
 			if errors.Is(err, errNotFound) {
 				code = CodeMissing
 			}
-			log.Error("log not stored", "code", code, "attempts", attempt, "error", err)
-			return nil
+			return failed(code, "error", err)
 		}
 		wait = min(wait, left)
-		log.Debug("log not stored yet", "attempts", attempt, "retry_in", wait.String(), "error", err)
+		log.Debug("log not stored yet", "attempts", t.attempts, "retry_in", wait.String(), "error", err)
 		select {
 		case <-time.After(wait):
 		case <-ctx.Done():
-			log.Error("log not stored", "code", CodeStopped, "attempts", attempt, "error", err)
-			return nil
+			return failed(CodeStopped, "error", err)
 		}
 	}
 }
@@ -257,7 +300,13 @@ func (w *Worker) capture(ctx, work context.Context, j queue.Job) *task {
 // back, perhaps because logbook stopped before the first scan.
 func (w *Worker) scan(ctx, work context.Context, t *task) {
 	report, err := w.scans.Scan(ctx, work, t.key)
+	t.scanWait, t.scanned = report.Waited, report.Took
 	for _, r := range report.Results {
+		t.findings += len(r.Findings)
+		// One scanner that failed is what the closing line says of them all.
+		if t.scanStatus == "" || t.scanStatus == scan.StatusOK {
+			t.scanStatus = r.Status
+		}
 		log := t.log.With("key", report.Object, "scanner", r.Scanner, "version", r.Version, "image", r.Image, "status", string(r.Status))
 		switch r.Status {
 		case scan.StatusOK:
