@@ -78,9 +78,15 @@ When a job has no log, its `log not stored` line says why in `code`:
 
 ## See whether logbook keeps up
 
-Set `grafanaDashboard.enabled: true`. Grafana's dashboard sidecar then loads the dashboard "CI Logbook": jobs that arrive and finish, the time spent in each stage, jobs with no log, and possible secrets.
+Set `grafanaDashboards.enabled: true`. Grafana's dashboard sidecar then loads every dashboard of [`dashboards/`](dashboards/):
 
-It reads logbook's logs from Loki, so your log collector must set the labels `namespace` and `container`. Without the sidecar, import [`dashboards/ci-logbook.json`](dashboards/ci-logbook.json) in Grafana.
+| Dashboard | Shows |
+| --- | --- |
+| CI Logbook overview | Jobs that arrive and finish, the time spent in each stage, jobs with no log, and possible secrets |
+
+They read logbook's logs from Loki, so your log collector must set the labels `namespace` and `container`. Without the sidecar, import the files in Grafana.
+
+To group them in a Grafana folder, set `grafanaDashboards.annotations: {grafana_folder: CI Logbook}`. Grafana's own chart needs `sidecar.dashboards.folderAnnotation: grafana_folder` and `sidecar.dashboards.provider.foldersFromFilesStructure: true` for that.
 
 ## Choose where tokens come from
 

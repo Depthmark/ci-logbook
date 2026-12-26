@@ -12,10 +12,21 @@ import (
 	"github.com/depthmark/ci-logbook/internal/telemetry"
 )
 
-// The chart's dashboard reads logbook's log lines. A line or a key that gets
+// The chart's dashboards read logbook's log lines. A line or a key that gets
 // another name would leave a panel empty, and nobody would be told.
-func TestDashboard_ReadsLinesLogbookWrites(t *testing.T) {
-	raw, err := os.ReadFile("../../deploy/helm/ci-logbook/dashboards/ci-logbook.json")
+func TestDashboards_ReadLinesLogbookWrites(t *testing.T) {
+	files, err := filepath.Glob("../../deploy/helm/ci-logbook/dashboards/*.json")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no dashboard found: %v", err)
+	}
+	source := goSource(t, "..")
+	for _, file := range files {
+		t.Run(filepath.Base(file), func(t *testing.T) { checkDashboard(t, file, source) })
+	}
+}
+
+func checkDashboard(t *testing.T, file, source string) {
+	raw, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +67,6 @@ func TestDashboard_ReadsLinesLogbookWrites(t *testing.T) {
 		}
 	}
 
-	source := goSource(t, "..")
 	message := regexp.MustCompile(`"msg":"\(?([^")]+)`)
 	found := 0
 	for _, q := range queries {
@@ -70,7 +80,7 @@ func TestDashboard_ReadsLinesLogbookWrites(t *testing.T) {
 		}
 	}
 	if found == 0 {
-		t.Error("no query looks for a message: this test reads the dashboard wrongly")
+		t.Error("no query looks for a message: this test reads the file wrongly")
 	}
 }
 

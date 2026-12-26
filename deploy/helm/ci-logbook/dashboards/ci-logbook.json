@@ -1,6 +1,6 @@
 {
   "uid": "ci-logbook",
-  "title": "CI Logbook",
+  "title": "CI Logbook overview",
   "description": "Does logbook keep up, which stage is slow, and which jobs have no log. Read from its logs in Loki.",
   "tags": [
     "ci-logbook"
@@ -223,7 +223,7 @@
       "id": 3,
       "type": "stat",
       "title": "Logs not fully scanned",
-      "description": "A scanner failed, took too long or did not answer. The log is stored.",
+      "description": "A scanner failed or took too long. The log is stored. It stays 0 when no scanner is set up.",
       "datasource": {
         "type": "loki",
         "uid": "${loki}"
@@ -242,7 +242,7 @@
             "uid": "${loki}"
           },
           "editorMode": "code",
-          "expr": "sum(count_over_time({namespace=\"$namespace\", container=\"logbook\"} |= `\"msg\":\"job finished\"` | json scan_status | scan_status!=\"\" | scan_status!=\"ok\" [$__range])) or vector(0)",
+          "expr": "sum(count_over_time({namespace=\"$namespace\", container=\"logbook\"} |= `\"msg\":\"job finished\"` | json scan_status | scan_status=~\"failed|timeout\" [$__range])) or vector(0)",
           "queryType": "instant"
         }
       ],

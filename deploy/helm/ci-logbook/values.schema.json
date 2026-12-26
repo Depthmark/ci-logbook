@@ -315,12 +315,15 @@
         }
       }
     },
-    "grafanaDashboard": {
+    "grafanaDashboards": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "enabled": {
           "type": "boolean"
+        },
+        "annotations": {
+          "type": "object"
         }
       }
     },
