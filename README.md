@@ -30,6 +30,28 @@ The check run takes a token of its own, for `checks: write` on the job's reposit
 - With `token.source: app`, add Checks (write) to the App, and have each organization approve it.
 - With `token.source: sts`, set `alert.check_run.sts_identity` to a second trust policy, which allows `checks: write` and nothing else.
 
+## Follow a job
+
+`logbook` logs JSON on stdout. Every line about a job has the `trace_id` that GitHub got in the answer to its delivery, and each job to store ends with one `job finished` line:
+
+| Key | Says |
+| --- | --- |
+| `result` | `stored` or `already_stored`. Otherwise there is no log: `log_missing`, `log_too_large`, `capture_failed` or `stopped` |
+| `queued_ms`, `captured_ms` | The time in the queue, then until the log was stored or given up |
+| `scan_wait_ms`, `scanned_ms` | The time until its scan started, then the scan |
+| `scan_status`, `findings` | `ok` when every scanner read the whole log, and the possible secrets found |
+| `attempts`, `content_bytes` | The downloads tried, and the size of the log |
+
+In Loki, with `logbook` in the namespace `ci-logbook`:
+
+| To find | Query |
+| --- | --- |
+| One job, from the answer GitHub shows for its delivery | `{namespace="ci-logbook"} \| json \| trace_id="<trace_id>"` |
+| Jobs that waited over a minute for a scan | `{namespace="ci-logbook"} \| json \| msg="job finished" \| scan_wait_ms > 60000` |
+| Jobs with no stored log | `{namespace="ci-logbook"} \| json \| msg="job finished" \| result!~"stored\|already_stored"` |
+
+GitHub does not retry a delivery. To get the log of a `stopped` job, redeliver its `delivery_id` from the App's Advanced page.
+
 ## Develop
 
 | To | Run |

@@ -133,6 +133,9 @@ type Report struct {
 	// Results has one entry per scanner, in the order of the configuration,
 	// or one entry with StatusNone.
 	Results []Result
+	// Waited is how long the log waited for its turn, and Took how long its
+	// scan then lasted.
+	Waited, Took time.Duration
 }
 
 // Result is one scanner's answer.
@@ -241,6 +244,7 @@ func sweep(root *os.Root) error {
 // that still holds a log or an answer.
 func (p *Pool) Scan(wait, ctx context.Context, key string) (Report, error) {
 	report := Report{Object: key}
+	asked := time.Now()
 	if len(p.scanners) == 0 {
 		report.Results = []Result{{Status: StatusNone}}
 		return report, nil
@@ -258,10 +262,13 @@ func (p *Pool) Scan(wait, ctx context.Context, key string) (Report, error) {
 	select {
 	case p.turn <- struct{}{}:
 		defer func() { <-p.turn }()
+		report.Waited = time.Since(asked)
 	case <-wait.Done():
+		report.Waited = time.Since(asked)
 		report.end(StatusFailed, errStopped)
 		return report, nil
 	}
+	started := time.Now()
 
 	id := rand.Text()
 	if err := p.put(ctx, id, key); err != nil {
@@ -269,6 +276,7 @@ func (p *Pool) Scan(wait, ctx context.Context, key string) (Report, error) {
 	} else {
 		p.collect(ctx, id, &report)
 	}
+	report.Took = time.Since(started)
 	// The log goes first: a scanner that is still reading then drops its
 	// answer. One that answers in between is swept by the next scan.
 	errs := []error{sweep(p.spool)}

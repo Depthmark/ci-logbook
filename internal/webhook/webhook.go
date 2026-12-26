@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	ghwebhook "github.com/depthmark/go-ghkit/webhook"
 	"github.com/google/go-github/v93/github"
@@ -120,7 +121,7 @@ func New(cfg Config) (http.Handler, error) {
 
 // deliver handles a delivery go-ghkit verified, ping excepted.
 func (e *endpoint) deliver(w http.ResponseWriter, r *http.Request, d ghwebhook.Delivery) {
-	ctx := r.Context()
+	ctx, received := r.Context(), time.Now()
 	traceID := newTraceID()
 	log := e.logger.With("trace_id", traceID, "delivery_id", d.ID, "event", d.Event, "secret", d.Secret.String())
 
@@ -148,7 +149,7 @@ func (e *endpoint) deliver(w http.ResponseWriter, r *http.Request, d ghwebhook.D
 		return
 	}
 
-	job.DeliveryID = d.ID
+	job.DeliveryID, job.TraceID, job.ReceivedAt = d.ID, traceID, received
 	job.RunnerClass = e.classifier.Classify(rj)
 	decision := e.policy.Decide(policy.Input{RunnerClass: job.RunnerClass, Labels: rj.Labels})
 	job.Mode, job.Class, job.Rules, job.Rule, job.PolicySHA256 = string(decision.Mode), decision.Class, decision.Rules, decision.Rule, decision.PolicySHA256

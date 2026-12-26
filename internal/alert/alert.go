@@ -23,6 +23,7 @@ import (
 	"github.com/depthmark/ci-logbook/internal/metrics"
 	"github.com/depthmark/ci-logbook/internal/queue"
 	"github.com/depthmark/ci-logbook/internal/scan"
+	"github.com/depthmark/ci-logbook/internal/telemetry"
 	"github.com/depthmark/ci-logbook/internal/token"
 )
 
@@ -117,8 +118,7 @@ func (a *Alerter) Alert(ctx context.Context, j queue.Job, report scan.Report) {
 	if j.JobName = printable(j.JobName); j.JobName == "" {
 		j.JobName = strconv.FormatInt(j.JobID, 10)
 	}
-	log := a.logger.With("event", Event, "delivery_id", j.DeliveryID, "owner", j.Owner, "repo", j.Repo, "repo_id", j.RepoID,
-		"run_id", j.RunID, "run_attempt", j.RunAttempt, "job_id", j.JobID)
+	log := a.logger.With(telemetry.Job(j)...).With("event", Event, "owner", j.Owner, "repo", j.Repo)
 	log.Warn("secret found in a job log",
 		"job_name", j.JobName,
 		"job_url", j.JobURL,

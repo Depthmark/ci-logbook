@@ -270,15 +270,29 @@ func TestScan_OneLogAtATime(t *testing.T) {
 			return ".sarif", sarifOf(`[]`)
 		})
 		var wg sync.WaitGroup
+		var mu sync.Mutex
+		var waited []time.Duration
 		for range 5 {
 			wg.Go(func() {
 				report, err := f.pool.Scan(t.Context(), t.Context(), key)
 				if err != nil || report.Results[0].Status != StatusOK {
 					t.Errorf("got %+v, %v: waiting for a turn must not count", report, err)
 				}
+				mu.Lock()
+				defer mu.Unlock()
+				waited = append(waited, report.Waited)
+				if report.Took < 40*time.Second || report.Took > 41*time.Second {
+					t.Errorf("the scan took %s, want the scanner's 40s", report.Took)
+				}
 			})
 		}
 		wg.Wait()
+		slices.Sort(waited)
+		for i, got := range waited {
+			if turn := time.Duration(i) * 40 * time.Second; got < turn || got > turn+5*time.Second {
+				t.Errorf("log %d waited %s, want about %s", i, got, turn)
+			}
+		}
 		f.requireEmpty(t)
 	})
 }
