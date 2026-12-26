@@ -137,6 +137,26 @@ func TestRun_StorageRefusesToStart(t *testing.T) {
 	}
 }
 
+func TestRun_ScanFolderRefusesToStart(t *testing.T) {
+	path := writeSetup(t, goodPolicy)
+	dir := filepath.Dir(path)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanSection := "scan:\n  spool_dir: " + dir + "\n  scanners:\n    - name: fake\n      version: \"1\"\n      image: example.com/fake@sha256:" + strings.Repeat("0", 64) + "\n      results_dir: " + dir + "/none\n"
+	if err := os.WriteFile(path, append(content, scanSection...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"-config", path}, &stdout, &stderr); code != 1 {
+		t.Fatalf("got exit code %d, want 1", code)
+	}
+	if !strings.Contains(stdout.String(), "scan.scanners[0].results_dir: ") {
+		t.Fatalf("got %s, want the setting named", stdout.String())
+	}
+}
+
 func TestRun_BadFlag(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(t.Context(), []string{"-nope"}, &stdout, &stderr); code != 2 {

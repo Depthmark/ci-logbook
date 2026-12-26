@@ -12,11 +12,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/depthmark/ci-logbook/internal/scan"
 	"github.com/depthmark/ci-logbook/internal/sink"
 )
 
@@ -372,6 +374,111 @@ func TestRun_StopFinishesADownloadOrNamesTheJob(t *testing.T) {
 	}
 }
 
+func TestRun_EachStoredLogIsScannedAndEachScannerLogged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := &fakeGitHub{}
+		g.address = func(w http.ResponseWriter, id string, _ int) {
+			if id == "45" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Location", "https://logs.example.com/logs/"+id+"?"+signature)
+			w.WriteHeader(http.StatusFound)
+		}
+		f := inMemory(t, g)
+		var mu sync.Mutex
+		var scanned []string
+		f.worker.scans = fakeScans(func(_, _ context.Context, key string) (scan.Report, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			scanned = append(scanned, key)
+			return scan.Report{Object: key, Results: []scan.Result{
+				{Scanner: "good", Version: "1.0", Image: "good@sha256:1", Status: scan.StatusOK, Findings: []scan.Finding{{Rule: "a", Line: 1}, {Rule: "b"}}},
+				{Scanner: "slow", Version: "2.0", Image: "slow@sha256:2", Status: scan.StatusTimeout, Err: errors.New("no answer")},
+			}}, errors.New("a file is left")
+		})
+		defer f.start(t)()
+		f.enqueue(t, job(44), job(45))
+		synctest.Wait()
+		f.enqueue(t, job(44)) // redelivered: already stored, and scanned again
+		synctest.Wait()
+
+		if want := []string{keyFor(44), keyFor(44)}; !slices.Equal(scanned, want) {
+			t.Fatalf("got scans of %v, want %v: a log that is not stored is not scanned", scanned, want)
+		}
+		ok, bad := f.logs.lines(t, "log scanned"), f.logs.lines(t, "log not scanned")
+		if len(ok) != 2 || ok[0]["scanner"] != "good" || ok[0]["version"] != "1.0" || ok[0]["image"] != "good@sha256:1" || ok[0]["findings"] != 2.0 || ok[0]["job_id"] != 44.0 || ok[0]["key"] != keyFor(44) {
+			t.Errorf("got %v", ok)
+		}
+		if len(bad) != 2 || bad[0]["scanner"] != "slow" || bad[0]["status"] != "timeout" || bad[0]["error"] != "no answer" {
+			t.Errorf("got %v", bad)
+		}
+		if got := f.logs.lines(t, "scan files not removed"); len(got) != 2 {
+			t.Errorf("got %v, want each cleanup failure logged", got)
+		}
+		if got := f.objects(t); !slices.Equal(got, []string{keyFor(44)}) {
+			t.Errorf("got files %v, want the raw log whatever the scan said", got)
+		}
+	})
+}
+
+func TestRun_StopFreesTheScansThatWaitAndGivesTheOthersTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := inMemory(t, &fakeGitHub{})
+		var waited, ran time.Duration
+		var began time.Time
+		f.worker.scans = fakeScans(func(wait, ctx context.Context, key string) (scan.Report, error) {
+			<-wait.Done()
+			waited = time.Since(began)
+			<-ctx.Done()
+			ran = time.Since(began)
+			return scan.Report{Object: key}, nil
+		})
+		stop := f.start(t)
+		f.enqueue(t, job(44))
+		synctest.Wait()
+		began = time.Now()
+		stop()
+		if waited != 0 || ran != f.worker.stopTimeout {
+			t.Errorf("a waiting scan had %s and one under way %s, want 0s and %s", waited, ran, f.worker.stopTimeout)
+		}
+	})
+}
+
+// noDisk is a sink that stores nothing and has no object.
+type noDisk struct{}
+
+func (noDisk) Create(_ context.Context, _ string, body io.Reader) (sink.Receipt, error) {
+	_, err := io.Copy(io.Discard, body)
+	return sink.Receipt{}, err
+}
+
+func (noDisk) Open(context.Context, string) (io.ReadCloser, error) { return nil, sink.ErrNotExist }
+
+func TestRun_ScansHoldUpNoStorage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := inMemory(t, &fakeGitHub{})
+		f.worker.sink = noDisk{}
+		f.worker.scans = fakeScans(func(wait, ctx context.Context, key string) (scan.Report, error) {
+			select { // a scanner that never answers
+			case <-wait.Done():
+			case <-ctx.Done():
+			}
+			return scan.Report{Object: key}, nil
+		})
+		defer f.start(t)()
+		for id := range int64(maxJobs + maxDownloads + 1) {
+			f.enqueue(t, job(id+1))
+			synctest.Wait()
+		}
+		time.Sleep(10 * time.Minute) // the pace of an installation's API calls
+		synctest.Wait()
+		if got := len(f.logs.lines(t, "log stored")); got != maxJobs+maxDownloads+1 {
+			t.Fatalf("got %d logs stored, want all %d", got, maxJobs+maxDownloads+1)
+		}
+	})
+}
+
 func TestSourceOf(t *testing.T) {
 	for api, want := range map[string]string{
 		"https://api.github.com":            "github.com",
@@ -392,7 +499,7 @@ func TestSourceOf(t *testing.T) {
 
 func TestNew_RefusesAnIncompleteConfig(t *testing.T) {
 	f := inMemory(t, &fakeGitHub{})
-	good := Config{Queue: f.queue, Tokens: tokens{}, Sink: f.worker.sink, APIURL: "https://api.github.com", StopTimeout: time.Second, Logger: f.worker.logger}
+	good := Config{Queue: f.queue, Tokens: tokens{}, Sink: f.worker.sink, Scans: fakeScans(nil), APIURL: "https://api.github.com", StopTimeout: time.Second, Logger: f.worker.logger}
 	if _, err := New(good); err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -400,6 +507,7 @@ func TestNew_RefusesAnIncompleteConfig(t *testing.T) {
 		"queue":        func(c *Config) { c.Queue = nil },
 		"tokens":       func(c *Config) { c.Tokens = nil },
 		"sink":         func(c *Config) { c.Sink = nil },
+		"scanners":     func(c *Config) { c.Scans = nil },
 		"logger":       func(c *Config) { c.Logger = nil },
 		"API URL":      func(c *Config) { c.APIURL = "" },
 		"stop timeout": func(c *Config) { c.StopTimeout = 0 },

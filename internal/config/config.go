@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/depthmark/ci-logbook/internal/runner"
+	"github.com/depthmark/ci-logbook/internal/scan"
 	"github.com/depthmark/ci-logbook/internal/yamlstrict"
 )
 
@@ -52,6 +53,29 @@ type Settings struct {
 	GitHub  GitHubConfig  `yaml:"github"`
 	Token   TokenConfig   `yaml:"token"`
 	Storage StorageConfig `yaml:"storage"`
+	Scan    ScanConfig    `yaml:"scan"`
+}
+
+// ScanConfig is the secret scanners that read each stored log. The list is
+// YAML only, as runner.classes is.
+type ScanConfig struct {
+	// SpoolDir is the folder the scanners read logs from. Required with a
+	// scanner.
+	SpoolDir string `yaml:"spool_dir"`
+	// Timeout bounds the scan of one log.
+	Timeout time.Duration `yaml:"timeout"`
+	// Scanners may be empty: no log is then scanned.
+	Scanners []ScannerConfig `yaml:"scanners"`
+}
+
+// ScannerConfig is one scanner container, which logbook does not start.
+type ScannerConfig struct {
+	Name    string `yaml:"name"`
+	Version string `yaml:"version"`
+	// Image is what the container runs, by @sha256: digest.
+	Image string `yaml:"image"`
+	// ResultsDir is the folder this scanner alone answers in.
+	ResultsDir string `yaml:"results_dir"`
 }
 
 // StorageConfig is where job logs are stored.
@@ -166,6 +190,7 @@ func defaults() *Settings {
 		Webhook: WebhookConfig{MaxBodyBytes: defaultMaxBodyBytes},
 		Queue:   QueueConfig{Capacity: 10_000},
 		GitHub:  GitHubConfig{APIURL: "https://api.github.com"},
+		Scan:    ScanConfig{Timeout: 10 * time.Minute},
 	}
 }
 
@@ -216,6 +241,7 @@ func applyEnv(cfg *Settings) error {
 		{"LOGBOOK_TOKEN_STS_APP", &cfg.Token.STS.App},
 		{"LOGBOOK_TOKEN_STS_TOKEN_FILE", &cfg.Token.STS.TokenFile},
 		{"LOGBOOK_STORAGE_FS_DIR", &cfg.Storage.FS.Dir},
+		{"LOGBOOK_SCAN_SPOOL_DIR", &cfg.Scan.SpoolDir},
 	}
 	for _, s := range strs {
 		if v := os.Getenv(s.name); v != "" {
@@ -247,13 +273,22 @@ func applyEnv(cfg *Settings) error {
 		}
 		cfg.Webhook.MaxBodyBytes = n
 	}
-	if v := os.Getenv("LOGBOOK_SERVER_SHUTDOWN_TIMEOUT"); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil {
-			return fmt.Errorf("%w: LOGBOOK_SERVER_SHUTDOWN_TIMEOUT must be a duration such as 15s (got %q)", ErrInvalid, v)
-		}
-		cfg.Server.ShutdownTimeout = d
+	if err := envDuration("LOGBOOK_SERVER_SHUTDOWN_TIMEOUT", &cfg.Server.ShutdownTimeout); err != nil {
+		return err
 	}
+	return envDuration("LOGBOOK_SCAN_TIMEOUT", &cfg.Scan.Timeout)
+}
+
+func envDuration(name string, dst *time.Duration) error {
+	v := os.Getenv(name)
+	if v == "" {
+		return nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return fmt.Errorf("%w: %s must be a duration such as 15s (got %q)", ErrInvalid, name, v)
+	}
+	*dst = d
 	return nil
 }
 
@@ -297,6 +332,9 @@ func (s *Settings) Validate() error {
 	}
 	if _, err := runner.NewClassifier(s.Runner.Mappings()); err != nil {
 		return invalid("runner.classes%w", err)
+	}
+	if err := s.Scan.Config().Validate(); err != nil {
+		return invalid("scan.%w", err)
 	}
 	if s.GitHub.APIURL == "" {
 		return invalid("github.api_url is required")
@@ -354,6 +392,15 @@ func (r RunnerConfig) Mappings() []runner.Mapping {
 	out := make([]runner.Mapping, 0, len(r.Classes))
 	for _, c := range r.Classes {
 		out = append(out, runner.Mapping{Class: c.Name, Labels: c.Labels, Groups: c.Groups})
+	}
+	return out
+}
+
+// Config returns the settings of the scan package.
+func (s ScanConfig) Config() scan.Config {
+	out := scan.Config{SpoolDir: s.SpoolDir, Timeout: s.Timeout}
+	for _, c := range s.Scanners {
+		out.Scanners = append(out.Scanners, scan.Scanner{Name: c.Name, Version: c.Version, Image: c.Image, ResultsDir: c.ResultsDir})
 	}
 	return out
 }

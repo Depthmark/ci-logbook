@@ -2,6 +2,7 @@ package capture
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/depthmark/ci-logbook/internal/queue"
+	"github.com/depthmark/ci-logbook/internal/scan"
 	sinkfs "github.com/depthmark/ci-logbook/internal/sink/fs"
 	"github.com/depthmark/ci-logbook/internal/token"
 )
@@ -156,6 +158,16 @@ func (g *fakeGitHub) handler(logHost func() string) http.Handler {
 	return mux
 }
 
+// fakeScans answers for the scanners. A nil fake is no scanner.
+type fakeScans func(wait, ctx context.Context, key string) (scan.Report, error)
+
+func (f fakeScans) Scan(wait, ctx context.Context, key string) (scan.Report, error) {
+	if f == nil {
+		return scan.Report{Object: key, Results: []scan.Result{{Status: scan.StatusNone}}}, nil
+	}
+	return f(wait, ctx, key)
+}
+
 type fixture struct {
 	worker *Worker
 	queue  *queue.Memory
@@ -177,7 +189,7 @@ func newFixture(t *testing.T, api, logHost http.RoundTripper) *fixture {
 		t.Fatal(err)
 	}
 	f.worker, err = New(Config{
-		Queue: f.queue, Tokens: tokens{api}, Sink: store,
+		Queue: f.queue, Tokens: tokens{api}, Sink: store, Scans: fakeScans(nil),
 		APIURL: "https://api.github.com", StopTimeout: 10 * time.Second,
 		Logger:       slog.New(slog.NewJSONHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		LogTransport: logHost,
