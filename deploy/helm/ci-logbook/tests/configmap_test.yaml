@@ -77,4 +77,4 @@ tests:
     asserts:
       - matchRegex:
           path: data["config.yaml"]
-          pattern: "source: sts\n  sts:\n    identity: ci-logbook\n    token_file: /var/run/secrets/ci-logbook/token\n    url: https://github-sts.example.com\n"
+          pattern: "source: sts\n  sts:\n    identity: ci-logbook\n    token_dir: /var/run/secrets/ci-logbook\n    url: https://github-sts.example.com\n"

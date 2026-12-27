@@ -84,7 +84,7 @@ Until then, logbook tries again. Each failed attempt is a `log not stored yet` w
 | --- | --- | --- |
 | The App's key in a Secret | `token.source: app`, `token.app.existingSecret` | The key |
 | The App's key in Azure Key Vault | `token.source: app`, `token.app.keyVault` | Nothing: it asks Key Vault to sign, as the pod's ServiceAccount |
-| A github-sts broker | `token.source: sts`, `token.sts` | Nothing: it exchanges the pod's ServiceAccount token |
+| A github-sts broker | `token.source: sts`, `token.sts` | Nothing: it shows github-sts each of the pod's ServiceAccount tokens once, and revokes GitHub's token a minute after its last use, or later when few of them are left |
 
 ## See whether the scanners keep up
 

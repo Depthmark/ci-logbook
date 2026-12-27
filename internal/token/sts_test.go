@@ -72,13 +72,33 @@ func granted(perms map[string]string, expiresIn int) func(http.ResponseWriter, *
 
 var readGrant = map[string]string{"actions": "read", "metadata": "read"}
 
-func writeSubject(t *testing.T, content string) string {
+// writeSubjects returns the SubjectTokens of a folder that holds contents, one
+// file each, beside the folder Kubernetes keeps in a projected volume.
+func writeSubjects(t *testing.T, contents ...string) *SubjectTokens {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "..data"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return path
+	for i, content := range contents {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("token-%d", i)), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	subjects, err := NewSubjectTokens(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return subjects
+}
+
+// subjectNames returns n ServiceAccount tokens for tests, of generation gen.
+func subjectNames(gen, n int) []string {
+	names := make([]string, n)
+	for i := range names {
+		names[i] = fmt.Sprintf("subject-%d-%d", gen, i)
+	}
+	return names
 }
 
 func newSTS(t *testing.T, stsURL, apiURL string, now func() time.Time) *STSSource {
@@ -88,10 +108,11 @@ func newSTS(t *testing.T, stsURL, apiURL string, now func() time.Time) *STSSourc
 		Identity:   "capture",
 		Permission: ReadLogs,
 		App:        "logbook",
-		TokenFile:  writeSubject(t, subjectToken+"\n"),
+		Subjects:   writeSubjects(t, subjectToken+"\n", subjectToken+"-2\n", subjectToken+"-3\n"),
 		APIURL:     apiURL,
 		Client:     &http.Client{Timeout: 5 * time.Second},
 		Now:        now,
+		Logger:     slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("NewSTSSource: %v", err)
@@ -122,8 +143,8 @@ func TestSTSSource_Exchange(t *testing.T) {
 
 func TestSTSSource_AWritingTokenAsksForChecksOnly(t *testing.T) {
 	sts := newFakeSTS(t, granted(map[string]string{"checks": "write", "metadata": "read"}, 3600))
-	src, err := NewSTSSource(STSConfig{URL: sts.server.URL, Identity: "alert", Permission: WriteChecks, TokenFile: writeSubject(t, subjectToken),
-		APIURL: "https://api.github.com", Client: &http.Client{Timeout: 5 * time.Second}})
+	src, err := NewSTSSource(STSConfig{URL: sts.server.URL, Identity: "alert", Permission: WriteChecks, Subjects: writeSubjects(t, "one", "two"),
+		APIURL: "https://api.github.com", Client: &http.Client{Timeout: 5 * time.Second}, Logger: slog.New(slog.DiscardHandler), Base: refuseAll{}})
 	if err != nil {
 		t.Fatalf("NewSTSSource: %v", err)
 	}
@@ -329,14 +350,15 @@ func is(want error) func(*testing.T, error) {
 
 func TestSTSSource_SubjectTokenRefused(t *testing.T) {
 	sts := newFakeSTS(t, granted(readGrant, 3600))
-	for name, path := range map[string]string{
-		"missing": filepath.Join(t.TempDir(), "none"),
-		"empty":   writeSubject(t, "\n"),
-		"too big": writeSubject(t, strings.Repeat("x", maxSubjectTokenBytes+1)),
+	for name, subjects := range map[string]*SubjectTokens{
+		"no folder": {dir: filepath.Join(t.TempDir(), "none")},
+		"no file":   writeSubjects(t),
+		"empty":     writeSubjects(t, "\n"),
+		"too big":   writeSubjects(t, strings.Repeat("x", maxSubjectTokenBytes+1)),
 	} {
 		t.Run(name, func(t *testing.T) {
-			src, err := NewSTSSource(STSConfig{URL: sts.server.URL, Identity: "capture", Permission: ReadLogs, TokenFile: path,
-				APIURL: "https://api.github.com", Client: &http.Client{Timeout: time.Second}})
+			src, err := NewSTSSource(STSConfig{URL: sts.server.URL, Identity: "capture", Permission: ReadLogs, Subjects: subjects,
+				APIURL: "https://api.github.com", Client: &http.Client{Timeout: time.Second}, Logger: slog.New(slog.DiscardHandler)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -351,7 +373,7 @@ func TestSTSSource_SubjectTokenRefused(t *testing.T) {
 }
 
 func TestNewSTSSource_Rejected(t *testing.T) {
-	good := STSConfig{URL: "https://sts.example.com", Identity: "capture", Permission: ReadLogs, TokenFile: "/t", APIURL: "https://api.github.com", Client: &http.Client{Timeout: time.Second}}
+	good := STSConfig{URL: "https://sts.example.com", Identity: "capture", Permission: ReadLogs, Subjects: &SubjectTokens{dir: "/t"}, APIURL: "https://api.github.com", Client: &http.Client{Timeout: time.Second}, Logger: slog.New(slog.DiscardHandler)}
 	tests := []struct {
 		name string
 		edit func(*STSConfig)
@@ -364,7 +386,8 @@ func TestNewSTSSource_Rejected(t *testing.T) {
 		{name: "API over http", edit: func(c *STSConfig) { c.APIURL = "http://api.github.com" }},
 		{name: "identity with a slash", edit: func(c *STSConfig) { c.Identity = "a/b" }},
 		{name: "app with a space", edit: func(c *STSConfig) { c.App = "my app" }},
-		{name: "no token file", edit: func(c *STSConfig) { c.TokenFile = "" }},
+		{name: "no subject tokens", edit: func(c *STSConfig) { c.Subjects = nil }},
+		{name: "no logger", edit: func(c *STSConfig) { c.Logger = nil }},
 		{name: "client without timeout", edit: func(c *STSConfig) { c.Client = &http.Client{} }},
 		{name: "no client", edit: func(c *STSConfig) { c.Client = nil }},
 	}
@@ -382,10 +405,15 @@ func TestNewSTSSource_Rejected(t *testing.T) {
 	}
 }
 
+// newTestCache returns a cache that revokes nothing and can always fetch.
+func newTestCache(now func() time.Time, fetch func(context.Context, string) (ghkit.Token, error)) *cache {
+	return newCache(now, fetch, func(context.Context, string, ghkit.Token) {}, func() (left, total int) { return 1 << 10, 1 << 10 })
+}
+
 func TestCache_ReusesUntil10MinutesBeforeExpiry(t *testing.T) {
 	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 	var fetches int
-	c := newCache(func() time.Time { return now }, func(context.Context, string) (ghkit.Token, error) {
+	c := newTestCache(func() time.Time { return now }, func(context.Context, string) (ghkit.Token, error) {
 		fetches++
 		return ghkit.Token{Value: fmt.Sprintf("ghs_%d", fetches), ExpiresAt: now.Add(time.Hour)}, nil
 	})
@@ -412,7 +440,7 @@ func TestCache_ReusesUntil10MinutesBeforeExpiry(t *testing.T) {
 
 func TestCache_NoExpiryIsNeverKept(t *testing.T) {
 	var fetches int
-	c := newCache(time.Now, func(context.Context, string) (ghkit.Token, error) {
+	c := newTestCache(time.Now, func(context.Context, string) (ghkit.Token, error) {
 		fetches++
 		return ghkit.Token{Value: "ghs_x"}, nil
 	})
@@ -430,7 +458,7 @@ func TestCache_FiftyCallersOneExchange(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var fetches atomic.Int32
 		release := make(chan struct{})
-		c := newCache(time.Now, func(ctx context.Context, _ string) (ghkit.Token, error) {
+		c := newTestCache(time.Now, func(ctx context.Context, _ string) (ghkit.Token, error) {
 			fetches.Add(1)
 			<-release
 			return ghkit.Token{Value: "ghs_shared", ExpiresAt: time.Now().Add(time.Hour)}, nil
@@ -463,7 +491,7 @@ func TestCache_FiftyCallersOneExchange(t *testing.T) {
 func TestCache_CallerGivesUpOthersStillServed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
-		c := newCache(time.Now, func(ctx context.Context, _ string) (ghkit.Token, error) {
+		c := newTestCache(time.Now, func(ctx context.Context, _ string) (ghkit.Token, error) {
 			<-release
 			return ghkit.Token{Value: "ghs_x", ExpiresAt: time.Now().Add(time.Hour)}, nil
 		})

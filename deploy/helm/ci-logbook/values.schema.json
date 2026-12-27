@@ -141,6 +141,11 @@
             },
             "audience": {
               "type": "string"
+            },
+            "tokenFiles": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
             }
           }
         }

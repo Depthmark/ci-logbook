@@ -76,6 +76,10 @@ func (s *AppSource) Token(ctx context.Context, target Target) (ghkit.Token, erro
 	return tok, nil
 }
 
+// Close implements Source. It revokes nothing: a token serves every job of an
+// installation until it expires.
+func (s *AppSource) Close(context.Context) {}
+
 // Transport implements Source with go-ghkit's InstallationTransport, which
 // sends the token to the App's API host only, drops it on a 401, and never
 // hands it to the caller.

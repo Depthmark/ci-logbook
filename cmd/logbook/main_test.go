@@ -66,7 +66,7 @@ func (b *syncBuffer) String() string {
 // file with a github-sts token source, and returns the configuration's path.
 func writeSetup(t *testing.T, policyDoc string) string {
 	t.Helper()
-	return writeSetupWithToken(t, policyDoc, "token:\n  source: sts\n  sts:\n    url: https://sts.example.com\n    identity: capture\n    token_file: /var/run/secrets/tokens/sts\n")
+	return writeSetupWithToken(t, policyDoc, "token:\n  source: sts\n  sts:\n    url: https://sts.example.com\n    identity: capture\n    token_dir: /var/run/secrets/tokens\n")
 }
 
 // writeSetupWithToken is writeSetup with the token section given.
@@ -495,7 +495,7 @@ func TestRun_TokenSourceRefusesToStart(t *testing.T) {
 		{name: "unreadable PEM", section: "token:\n  source: app\n  app:\n    id: 1\n    private_key_file: /nonexistent/app.pem\n", want: "token.app.private_key_file: open /nonexistent/app.pem"},
 		{name: "refused PEM", section: "token:\n  source: app\n  app:\n    id: 1\n    private_key_file: " + garbage + "\n", want: "invalid GitHub App private key"},
 		{name: "Key Vault configuration refused", section: "token:\n  source: app\n  app:\n    id: 1\n" + fmt.Sprintf(vault, "not-a-guid"), want: "token.app.key_vault: invalid Azure Key Vault signer configuration"},
-		{name: "github-sts over plain http", section: "token:\n  source: sts\n  sts:\n    url: http://sts.example.com\n    identity: capture\n    token_file: /t\n", want: "token.sts: invalid token source configuration: url"},
+		{name: "github-sts over plain http", section: "token:\n  source: sts\n  sts:\n    url: http://sts.example.com\n    identity: capture\n    token_dir: /t\n", want: "token.sts: invalid token source configuration: url"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
