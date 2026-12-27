@@ -54,6 +54,8 @@ const (
 	// primeTimeout bounds the App's first signature at startup, a call to
 	// Azure when the key is in Key Vault.
 	primeTimeout = 30 * time.Second
+	// revokeTimeout bounds the end of the GitHub tokens at a stop.
+	revokeTimeout = 5 * time.Second
 	// flushTimeout bounds the last call to the trace collector at a stop.
 	flushTimeout = 3 * time.Second
 )
@@ -119,6 +121,16 @@ type tokenSources struct {
 	logs token.Source
 	// checks is nil unless alert.check_run is on.
 	checks token.Source
+}
+
+// close revokes the tokens logbook leaves behind, for revokeTimeout at most.
+func (s tokenSources) close() {
+	ctx, cancel := context.WithTimeout(context.Background(), revokeTimeout)
+	defer cancel()
+	s.logs.Close(ctx)
+	if s.checks != nil {
+		s.checks.Close(ctx)
+	}
 }
 
 // build connects every component from cfg. It is the composition root.
@@ -272,16 +284,20 @@ func newTokenSources(ctx context.Context, cfg *config.Settings, tracer *telemetr
 		return sources, nil
 	case config.TokenSourceSTS:
 		sts := cfg.Token.STS
+		subjects, err := token.NewSubjectTokens(sts.TokenDir)
+		if err != nil {
+			return sources, fmt.Errorf("token.sts.token_dir: %w", err)
+		}
 		stsConfig := token.STSConfig{
 			URL:        sts.URL,
 			Identity:   sts.Identity,
 			Permission: token.ReadLogs,
 			App:        sts.App,
-			TokenFile:  sts.TokenFile,
+			Subjects:   subjects,
 			APIURL:     cfg.GitHub.APIURL,
 			Client:     &http.Client{Timeout: githubTimeout},
+			Logger:     logger,
 		}
-		var err error
 		if sources.logs, err = token.NewSTSSource(stsConfig); err != nil {
 			return sources, fmt.Errorf("token.sts: %w", err)
 		}
@@ -341,6 +357,7 @@ func (s *service) serve(ctx context.Context, ln, metricsLn net.Listener, shutdow
 		stop()
 		<-captured
 		s.drop()
+		s.tokens.close()
 		flushCtx, cancel := context.WithTimeout(context.Background(), flushTimeout)
 		defer cancel()
 		if err := s.tracer.Shutdown(flushCtx); err != nil {

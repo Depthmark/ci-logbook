@@ -84,7 +84,7 @@ Until then, logbook tries again. Each failed attempt is a `log not stored yet` w
 | --- | --- | --- |
 | The App's key in a Secret | `token.source: app`, `token.app.existingSecret` | The key |
 | The App's key in Azure Key Vault | `token.source: app`, `token.app.keyVault` | Nothing: it asks Key Vault to sign, as the pod's ServiceAccount |
-| A github-sts broker | `token.source: sts`, `token.sts` | Nothing: it exchanges the pod's ServiceAccount token |
+| A github-sts broker | `token.source: sts`, `token.sts` | Nothing: it shows github-sts each of the pod's ServiceAccount tokens once, and revokes GitHub's token a minute after its last use, or later when few of them are left |
 
 ## See whether the scanners keep up
 
@@ -165,7 +165,7 @@ A pod reads its Secrets when it starts. A change to the values restarts it; a ch
 | serviceAccount.create | bool | `true` | Create a ServiceAccount |
 | serviceAccount.name | string | `""` | ServiceAccount name (defaults to the full name) |
 | storage.existingClaim | string | `""` | Existing PersistentVolumeClaim job logs are stored on. Required. The chart never makes or deletes it, so uninstalling the chart keeps the logs |
-| terminationGracePeriodSeconds | int | `30` | Seconds a stopping pod gets. Keep it over 5 plus `config.server.shutdown_timeout` (15 by default) |
+| terminationGracePeriodSeconds | int | `30` | Seconds a stopping pod gets. Keep it over 13 plus `config.server.shutdown_timeout` (15 by default) |
 | token.app.clientId | string | `""` | Client ID. Set this or `id` |
 | token.app.existingSecret | string | `""` | Existing Secret that holds the App's private key. Set this or `keyVault.keyId` |
 | token.app.id | int | `0` | App ID. Set this or `clientId` |
@@ -175,8 +175,9 @@ A pod reads its Secrets when it starts. A change to the values restarts it; a ch
 | token.app.secretKey | string | `"private-key.pem"` | Key of the PEM in that Secret |
 | token.source | string | `""` | Where installation tokens come from: `app` (logbook's own GitHub App) or `sts` (a github-sts broker). Required |
 | token.sts.app | string | `""` | GitHub App github-sts uses. Leave empty when it has only one |
-| token.sts.audience | string | `"github-sts"` | Audience of the ServiceAccount token shown to github-sts |
+| token.sts.audience | string | `"github-sts"` | Audience of the ServiceAccount tokens shown to github-sts |
 | token.sts.identity | string | `""` | Trust policy github-sts selects |
+| token.sts.tokenFiles | int | `20` | How many ServiceAccount tokens the pod holds. github-sts accepts each one once, and Kubernetes renews them after about 9 minutes. Set as many as repositories run jobs in the same 10 minutes: with fewer, some logs wait for the renewal |
 | token.sts.url | string | `""` | github-sts URL, `https` only |
 | tolerations | list | `[]` | Tolerations |
 | webhook.existingSecret | string | `""` | Existing Secret that holds the webhook secret GitHub signs deliveries with. Required |

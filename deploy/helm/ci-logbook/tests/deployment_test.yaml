@@ -64,9 +64,11 @@ tests:
               sources: [{serviceAccountToken: {path: token, audience: "api://AzureADTokenExchange", expirationSeconds: 3600}}]
       - notContains: {path: spec.template.spec.volumes, content: {name: app}, any: true}
 
-  - it: mounts a token for github-sts, and never an App key left in the values
+  - it: mounts tokens for github-sts, each with a lifetime of its own, and never an App key left in the values
     template: deployment.yaml
     values: [../ci/github-sts-values.yaml]
+    set:
+      token.sts.tokenFiles: 3
     asserts:
       - contains:
           path: spec.template.spec.volumes
@@ -74,7 +76,10 @@ tests:
             name: token
             projected:
               defaultMode: 0440
-              sources: [{serviceAccountToken: {path: token, audience: github-sts, expirationSeconds: 3600}}]
+              sources:
+                - serviceAccountToken: {path: token-0, audience: github-sts, expirationSeconds: 600}
+                - serviceAccountToken: {path: token-1, audience: github-sts, expirationSeconds: 601}
+                - serviceAccountToken: {path: token-2, audience: github-sts, expirationSeconds: 602}
       - notContains: {path: spec.template.spec.volumes, content: {name: app}, any: true}
       - notContains: {path: "spec.template.spec.containers[0].volumeMounts", content: {name: app}, any: true}
 

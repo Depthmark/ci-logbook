@@ -20,7 +20,7 @@ func writeFile(t *testing.T, name, content string) string {
 	return path
 }
 
-const minimal = "webhook:\n  secret_file: /run/secrets/webhook\npolicy:\n  file: /etc/logbook/policy.yaml\ntoken:\n  source: sts\n  sts:\n    url: https://sts.example.com\n    identity: capture\n    token_file: /var/run/secrets/tokens/sts\nstorage:\n  fs:\n    dir: /var/lib/ci-logbook\n"
+const minimal = "webhook:\n  secret_file: /run/secrets/webhook\npolicy:\n  file: /etc/logbook/policy.yaml\ntoken:\n  source: sts\n  sts:\n    url: https://sts.example.com\n    identity: capture\n    token_dir: /var/run/secrets/tokens\nstorage:\n  fs:\n    dir: /var/lib/ci-logbook\n"
 
 func TestLoad_DefaultsFileThenEnvironment(t *testing.T) {
 	path := writeFile(t, "logbook.yaml", minimal+`server:

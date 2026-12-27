@@ -106,10 +106,18 @@ spec:
           projected:
             defaultMode: 0440
             sources:
+              {{- if eq $.Values.token.source "sts" }}
+              # github-sts accepts a token once. Kubernetes gives files that ask
+              # for the same lifetime the same token, so each asks for its own.
+              {{- range $i := until (int $.Values.token.sts.tokenFiles) }}
+              - serviceAccountToken: {path: token-{{ $i }}, audience: {{ $.Values.token.sts.audience | quote }}, expirationSeconds: {{ add 600 $i }}}
+              {{- end }}
+              {{- else }}
               - serviceAccountToken:
                   path: token
                   audience: {{ . | quote }}
                   expirationSeconds: 3600
+              {{- end }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

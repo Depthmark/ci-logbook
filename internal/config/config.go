@@ -167,10 +167,12 @@ type KeyVaultConfig struct {
 
 // STSTokenConfig is the github-sts broker.
 type STSTokenConfig struct {
-	URL       string `yaml:"url"`
-	Identity  string `yaml:"identity"`
-	App       string `yaml:"app"`
-	TokenFile string `yaml:"token_file"`
+	URL      string `yaml:"url"`
+	Identity string `yaml:"identity"`
+	App      string `yaml:"app"`
+	// TokenDir is the folder of the ServiceAccount tokens logbook shows
+	// github-sts, one file each. Every one is shown once.
+	TokenDir string `yaml:"token_dir"`
 }
 
 // ServerConfig is the HTTP server.
@@ -277,7 +279,7 @@ func applyEnv(cfg *Settings) error {
 		{"LOGBOOK_TOKEN_STS_URL", &cfg.Token.STS.URL},
 		{"LOGBOOK_TOKEN_STS_IDENTITY", &cfg.Token.STS.Identity},
 		{"LOGBOOK_TOKEN_STS_APP", &cfg.Token.STS.App},
-		{"LOGBOOK_TOKEN_STS_TOKEN_FILE", &cfg.Token.STS.TokenFile},
+		{"LOGBOOK_TOKEN_STS_TOKEN_DIR", &cfg.Token.STS.TokenDir},
 		{"LOGBOOK_STORAGE_FS_DIR", &cfg.Storage.FS.Dir},
 		{"LOGBOOK_SCAN_SPOOL_DIR", &cfg.Scan.SpoolDir},
 		{"LOGBOOK_ALERT_CHECK_RUN_STS_IDENTITY", &cfg.Alert.CheckRun.STSIdentity},
@@ -455,8 +457,8 @@ func (t TokenConfig) validate() error {
 			return invalid("token.sts.url is required")
 		case t.STS.Identity == "":
 			return invalid("token.sts.identity is required: the trust policy github-sts selects")
-		case t.STS.TokenFile == "":
-			return invalid("token.sts.token_file is required: the projected token logbook presents")
+		case t.STS.TokenDir == "":
+			return invalid("token.sts.token_dir is required: the folder of the ServiceAccount tokens logbook shows github-sts")
 		}
 	default:
 		return invalid(`token.source must be "app" or "sts" (got %q)`, t.Source)

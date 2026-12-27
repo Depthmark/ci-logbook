@@ -70,7 +70,7 @@ api://AzureADTokenExchange
 {{- $token := dict "source" .Values.token.source -}}
 {{- if eq .Values.token.source "sts" -}}
 {{- with .Values.token.sts -}}
-{{- $sts := dict "url" .url "identity" .identity "token_file" "/var/run/secrets/ci-logbook/token" -}}
+{{- $sts := dict "url" .url "identity" .identity "token_dir" "/var/run/secrets/ci-logbook" -}}
 {{- if .app }}{{ $_ := set $sts "app" .app }}{{ end -}}
 {{- $_ := set $token "sts" $sts -}}
 {{- end -}}
