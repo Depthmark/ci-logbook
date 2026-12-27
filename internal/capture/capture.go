@@ -299,7 +299,13 @@ func (w *Worker) capture(ctx, work context.Context, t *task) bool {
 			return failed(code, "error", err)
 		}
 		wait = min(wait, left)
-		log.Debug("log not stored yet", "attempts", t.attempts, "retry_in", wait.String(), "error", err)
+		// A log GitHub has not published yet, or a pause it asked for, is no
+		// fault. Anything else is, and is said now rather than after retryFor.
+		level := slog.LevelWarn
+		if errors.Is(err, errNotFound) || why == "github wait" {
+			level = slog.LevelDebug
+		}
+		log.Log(work, level, "log not stored yet", "attempts", t.attempts, "retry_in", wait.String(), "error", err)
 		waiting := time.Now()
 		select {
 		case <-time.After(wait):

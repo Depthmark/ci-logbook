@@ -220,10 +220,11 @@ func TestRun_GivesUpAfterThirtyMinutes(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		status int
+		level  string // of each failed attempt before the last
 		code   string
 	}{
-		{name: "a log that never comes", status: http.StatusNotFound, code: CodeMissing},
-		{name: "a GitHub that stays down", status: http.StatusBadGateway, code: CodeFailed},
+		{name: "a log that never comes", status: http.StatusNotFound, level: "DEBUG", code: CodeMissing},
+		{name: "a GitHub that stays down", status: http.StatusBadGateway, level: "WARN", code: CodeFailed},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -232,6 +233,10 @@ func TestRun_GivesUpAfterThirtyMinutes(t *testing.T) {
 				f.enqueue(t, job(44))
 				defer f.start(t)()
 
+				synctest.Wait() // no time passes
+				if got := f.logs.lines(t, "log not stored yet"); len(got) != 1 || got[0]["level"] != tt.level || got[0]["error"] == nil {
+					t.Fatalf("got %v, want the first failure said at once as %s, with its error", got, tt.level)
+				}
 				time.Sleep(retryFor - time.Second)
 				synctest.Wait()
 				if got := f.logs.lines(t, "log not stored"); len(got) != 0 {

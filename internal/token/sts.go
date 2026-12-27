@@ -59,6 +59,8 @@ func (e *STSError) Error() string {
 	fmt.Fprintf(&b, "github-sts refused the exchange: %d", e.StatusCode)
 	if e.Code != "" {
 		b.WriteString(" " + e.Code)
+	} else {
+		b.WriteString(" without an error code, so a proxy or a network policy may have answered in its place")
 	}
 	if e.TraceID != "" {
 		b.WriteString(" (trace_id " + e.TraceID + ")")
