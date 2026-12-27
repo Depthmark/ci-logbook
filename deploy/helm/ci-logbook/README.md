@@ -86,6 +86,28 @@ Until then, logbook tries again. Each failed attempt is a `log not stored yet` w
 | The App's key in Azure Key Vault | `token.source: app`, `token.app.keyVault` | Nothing: it asks Key Vault to sign, as the pod's ServiceAccount |
 | A github-sts broker | `token.source: sts`, `token.sts` | Nothing: it exchanges the pod's ServiceAccount token |
 
+## See whether the scanners keep up
+
+Set `monitoring.enabled: true`. The Prometheus Operator then reads the pod's metrics, on port 9090, which neither the Service nor the route serves. With `networkPolicy.enabled`, name Prometheus in `networkPolicy.metricsFrom` too.
+
+| Metric | Answers |
+| --- | --- |
+| `logbook_jobs{stage}` | How many logs wait for a scan (`scan_waiting`), and is one being scanned (`scanning`) |
+| `logbook_scan_wait_seconds` | How long logs wait |
+| `logbook_scan_duration_seconds{scanner}` | How long each scanner takes. The `rate` of its `_sum` is the share of time it is busy: at 1, logs pile up |
+| `logbook_scan_log_bytes` | How big the logs are |
+| `logbook_scan_failures_total{scanner,reason}` | Why logs were not scanned |
+
+One log is scanned at a time, by all the scanners at once. The log is stored whatever happens to its scan. Its `log not scanned` line and its trace have the same reason, as `code`:
+
+| Reason | Means | Do |
+| --- | --- | --- |
+| `backlog` | 1,000 logs were waiting already | Give the busiest scanner more CPU, or remove it |
+| `timeout` | The scanner ran out of time | The same, or raise the time a scan may take |
+| `scanner_failed` | The scanner broke, mostly for lack of memory | Read its container's log, and raise its memory |
+| `stopped` | `logbook` stopped first | Redeliver the job's delivery from the App's settings |
+| `copy_failed`, `bad_answer` | The log could not be passed on, or the answer not be read | Read the line's `error` |
+
 ## Rotate the webhook secret
 
 1. Add the new secret to the same Secret, under another key, and set `webhook.nextSecretKey` to that key. Both secrets are now accepted.
@@ -111,10 +133,13 @@ A pod reads its Secrets when it starts. A change to the values restarts it; a ch
 | image.repository | string | `"depthmark/ci-logbook"` | Image repository |
 | image.tag | string | `""` | Image tag (defaults to the chart's appVersion) |
 | imagePullSecrets | list | `[]` | Image pull secrets for a private registry |
+| monitoring.enabled | bool | `false` | Create a PodMonitor, so that the Prometheus Operator reads the metrics |
+| monitoring.labels | object | `{}` | PodMonitor labels, such as the one your Prometheus selects by |
 | nameOverride | string | `""` | Replaces the chart name in resource names |
 | networkPolicy.enabled | bool | `false` | Create a NetworkPolicy: in on the webhook port, out to DNS and port 443 |
 | networkPolicy.extraEgress | list | `[]` | Egress rules added to DNS and port 443 |
 | networkPolicy.ingressFrom | list | `[]` | Peers that may reach the webhook port. Empty lets every peer in |
+| networkPolicy.metricsFrom | list | `[]` | Peers that may reach the metrics port, such as Prometheus. Empty lets none in |
 | nodeSelector | object | `{}` | Node selector |
 | podAnnotations | object | `{}` | Pod annotations |
 | podLabels | object | `{}` | Pod labels |

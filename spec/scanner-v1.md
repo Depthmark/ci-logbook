@@ -18,7 +18,7 @@ How `logbook` has a secret scanner read a job log, and what it keeps of the answ
 1. `logbook` writes the log, then renames it to `<spool>/<id>.log`. A file with that name is whole.
 2. The scanner reads it and leaves one of two files in its results folder. It writes to `<id>.tmp` first, then renames, so that either one is whole:
    - `<id>.sarif`: it read the whole log. The file is SARIF 2.1.0, with an empty `results` list when it found nothing.
-   - `<id>.failed`: it did not read the whole log. The content is ignored. The scanner says why on its own standard error, with the `<id>` and without the secret.
+   - `<id>.failed`: it did not read the whole log. The content is the word `timeout` when the scanner ran out of time, and is ignored when it is anything else. The scanner says why on its own standard error, with the `<id>` and without the secret.
 3. `logbook` reads the answer, then removes the log and every answer. Once `<spool>/<id>.log` is gone, the scanner drops what it has.
 
 A scanner must never leave a `.sarif` file for a log it skipped, for its size for example: that log would look clean.
@@ -38,7 +38,7 @@ Nothing else is read: `message`, `snippet` and `partialFingerprints` can hold th
 | --- | --- |
 | `ok` | The scanner read the whole log, whatever it found |
 | `failed` | A `.failed` file, an answer that is not SARIF 2.1.0 with a `results` list or is over 16 MiB, or a log that could not be passed on |
-| `timeout` | No answer within `scan.timeout` |
+| `timeout` | A `.failed` file that says `timeout`, or no answer within `scan.timeout` |
 | `none` | No scanner is configured |
 
 A scan never delays or undoes the storage of a log. A log that was not scanned is scanned when its delivery is redelivered.
@@ -56,4 +56,4 @@ scan:
       results_dir: /var/spool/ci-logbook-results/gitleaks
 ```
 
-`logbook` does not start the container: `image` and `version` record what runs in it. A scanner limits its own scans to a little less than `scan.timeout`, so that a slow log ends as `failed` and the next one gets its turn.
+`logbook` does not start the container: `image` and `version` record what runs in it. A scanner limits its own scans to a little less than `scan.timeout`, so that a slow log ends before it, and the next one gets its turn.

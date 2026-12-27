@@ -25,6 +25,8 @@ Install it with the [Helm chart](deploy/helm/ci-logbook/README.md), which has th
 | `logbook_scans_total{scanner,status}` | Scans, by status: `ok`, `failed` or `timeout` |
 | `logbook_check_runs_total{result}` | Check runs `written` or `failed` |
 
+[More metrics](deploy/helm/ci-logbook/README.md#see-whether-the-scanners-keep-up) say whether the scanners keep up, and why a log was not scanned.
+
 The check run takes a token of its own, for `checks: write` on the job's repository only:
 
 - With `token.source: app`, add Checks (write) to the App, and have each organization approve it.

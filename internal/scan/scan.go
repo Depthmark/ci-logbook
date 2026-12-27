@@ -6,6 +6,7 @@
 package scan
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -47,6 +48,31 @@ const (
 	StatusNone Status = "none"
 )
 
+// Reason is why a log was not scanned. Its values label a metric, so there are
+// no others than these.
+type Reason string
+
+// The reasons. No scanner got the log in the first three.
+const (
+	// ReasonBacklog is a log that came while maxWaiting others waited.
+	ReasonBacklog Reason = "backlog"
+	// ReasonStopped is a scan that logbook's own stop cut short.
+	ReasonStopped Reason = "stopped"
+	// ReasonCopy is a log that could not be copied for the scanners.
+	ReasonCopy Reason = "copy_failed"
+	// ReasonTimeout is a scan that ran out of time.
+	ReasonTimeout Reason = "timeout"
+	// ReasonScanner is a scanner that said it failed.
+	ReasonScanner Reason = "scanner_failed"
+	// ReasonAnswer is an answer that cannot be read.
+	ReasonAnswer Reason = "bad_answer"
+)
+
+// Reasons returns every Reason.
+func Reasons() []Reason {
+	return []Reason{ReasonBacklog, ReasonStopped, ReasonCopy, ReasonTimeout, ReasonScanner, ReasonAnswer}
+}
+
 var (
 	// ErrInvalidConfig marks a Config New refuses.
 	ErrInvalidConfig = errors.New("invalid scan configuration")
@@ -55,6 +81,7 @@ var (
 	errBacklog = fmt.Errorf("over %d logs wait for a scan", maxWaiting)
 	errScanner = errors.New("the scanner could not scan the log: its container's log says why")
 	errNoReply = errors.New("the scanner gave no answer in time")
+	errTooSlow = errors.New("the scanner ran out of time")
 )
 
 // Scanner is one configured scanner.
@@ -136,6 +163,8 @@ type Report struct {
 	// Waited is how long the log waited for its turn, and Took how long its
 	// scan then lasted.
 	Waited, Took time.Duration
+	// Bytes is the size of the log the scanners got, or 0 when they got none.
+	Bytes int64
 }
 
 // Result is one scanner's answer.
@@ -147,8 +176,16 @@ type Result struct {
 	Findings []Finding
 	// Took is how long after the start of the scan it came.
 	Took time.Duration
-	// Err is why Status is not StatusOK or StatusNone.
-	Err error
+	// Reason and Err are why Status is not StatusOK or StatusNone.
+	Reason Reason
+	Err    error
+}
+
+func (r *Result) fail(reason Reason, err error) {
+	r.Status, r.Reason, r.Err = StatusFailed, reason, err
+	if reason == ReasonTimeout {
+		r.Status = StatusTimeout
+	}
 }
 
 // Finding is one secret a scanner found.
@@ -240,6 +277,14 @@ func sweep(root *os.Root) error {
 	return errors.Join(errs...)
 }
 
+// Backlog returns how many logs wait for their turn, and how many are being
+// scanned: 0 or 1.
+func (p *Pool) Backlog() (waiting, scanning int) {
+	scanning = len(p.turn)
+	// The two are read one after the other, while logs come and go.
+	return max(len(p.waiting)-scanning, 0), scanning
+}
+
 // Scan has every scanner read the log stored under key. It waits for its turn
 // until wait ends, then for the answers until ctx ends or the timeout has
 // passed. A scan that fails says so in the Report; the error is for a folder
@@ -258,7 +303,7 @@ func (p *Pool) Scan(wait, ctx context.Context, key string) (Report, error) {
 	case p.waiting <- struct{}{}:
 		defer func() { <-p.waiting }()
 	default:
-		report.end(StatusFailed, errBacklog)
+		report.end(ReasonBacklog, errBacklog)
 		return report, nil
 	}
 	select {
@@ -267,16 +312,21 @@ func (p *Pool) Scan(wait, ctx context.Context, key string) (Report, error) {
 		report.Waited = time.Since(asked)
 	case <-wait.Done():
 		report.Waited = time.Since(asked)
-		report.end(StatusFailed, errStopped)
+		report.end(ReasonStopped, errStopped)
 		return report, nil
 	}
 	started := time.Now()
 
 	id := rand.Text()
-	if err := p.put(ctx, id, key); err != nil {
-		report.end(StatusFailed, fmt.Errorf("copying the log for the scanners: %w", err))
-	} else {
+	size, err := p.put(ctx, id, key)
+	switch {
+	case err == nil:
+		report.Bytes = size
 		p.collect(ctx, id, &report)
+	case ctx.Err() != nil:
+		report.end(ReasonStopped, errStopped)
+	default:
+		report.end(ReasonCopy, fmt.Errorf("copying the log for the scanners: %w", err))
 	}
 	report.Took = time.Since(started)
 	// The log goes first: a scanner that is still reading then drops its
@@ -288,38 +338,40 @@ func (p *Pool) Scan(wait, ctx context.Context, key string) (Report, error) {
 	return report, errors.Join(errs...)
 }
 
-// end gives every scanner that has no status yet this one.
-func (r *Report) end(status Status, err error) {
+// end says why every scanner that has no status yet did not scan the log.
+func (r *Report) end(reason Reason, err error) {
 	for i := range r.Results {
 		if r.Results[i].Status == "" {
-			r.Results[i].Status, r.Results[i].Err = status, err
+			r.Results[i].fail(reason, err)
 		}
 	}
 }
 
-// put writes the decompressed log to the spool, where it appears whole.
-func (p *Pool) put(ctx context.Context, id, key string) error {
+// put writes the decompressed log to the spool, where it appears whole, and
+// returns its size.
+func (p *Pool) put(ctx context.Context, id, key string) (int64, error) {
 	stored, err := p.store.Open(ctx, key)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = stored.Close() }()
 	log, err := gzip.NewReader(stored)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	f, err := p.spool.OpenFile(id+".tmp", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if _, err := io.Copy(f, untilDone{ctx, log}); err != nil {
+	size, err := io.Copy(f, untilDone{ctx, log})
+	if err != nil {
 		_ = f.Close()
-		return err
+		return 0, err
 	}
 	if err := f.Close(); err != nil {
-		return err
+		return 0, err
 	}
-	return p.spool.Rename(id+".tmp", id+".log")
+	return size, p.spool.Rename(id+".tmp", id+".log")
 }
 
 // untilDone is a reader that stops when ctx ends.
@@ -360,9 +412,9 @@ func (p *Pool) collect(ctx context.Context, id string, report *Report) {
 		case <-poll.C:
 		case <-ctx.Done():
 			if errors.Is(context.Cause(ctx), errNoReply) {
-				report.end(StatusTimeout, errNoReply)
+				report.end(ReasonTimeout, errNoReply)
 			}
-			report.end(StatusFailed, errStopped)
+			report.end(ReasonStopped, errStopped)
 			return
 		}
 	}
@@ -370,8 +422,12 @@ func (p *Pool) collect(ctx context.Context, id string, report *Report) {
 
 // read completes r with the answer about id, if it is in results.
 func (r *Result) read(results *os.Root, id string) bool {
-	if _, err := results.Lstat(id + ".failed"); err == nil {
-		r.Status, r.Err = StatusFailed, errScanner
+	if info, err := results.Lstat(id + ".failed"); err == nil {
+		if saysTimeout(results, info) {
+			r.fail(ReasonTimeout, errTooSlow)
+		} else {
+			r.fail(ReasonScanner, errScanner)
+		}
 		return true
 	}
 	name := id + ".sarif"
@@ -386,9 +442,19 @@ func (r *Result) read(results *os.Root, id string) bool {
 		r.Findings, err = readSARIF(results, name)
 	}
 	if err != nil {
-		r.Status, r.Err = StatusFailed, fmt.Errorf("reading the answer: %w", err)
+		r.fail(ReasonAnswer, fmt.Errorf("reading the answer: %w", err))
 		return true
 	}
 	r.Status = StatusOK
 	return true
+}
+
+// saysTimeout reports whether a .failed file holds the one word the contract
+// gives a meaning. Any other content is ignored: it can be the secret.
+func saysTimeout(results *os.Root, info fs.FileInfo) bool {
+	if !info.Mode().IsRegular() || info.Size() > 16 {
+		return false
+	}
+	said, err := results.ReadFile(info.Name())
+	return err == nil && string(bytes.TrimSpace(said)) == string(ReasonTimeout)
 }

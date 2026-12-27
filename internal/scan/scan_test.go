@@ -143,6 +143,7 @@ func TestScan_Statuses(t *testing.T) {
 		ext      string
 		answer   string
 		status   Status
+		reason   Reason
 		findings []Finding
 		err      string
 	}{
@@ -157,16 +158,19 @@ func TestScan_Statuses(t *testing.T) {
 		{name: "two runs", ext: ".sarif", status: StatusOK,
 			answer:   `{"version":"2.1.0","runs":[{"results":[{"ruleId":"a"}]},{"results":[{"ruleId":"b"}]}]}`,
 			findings: []Finding{{Rule: "a"}, {Rule: "b"}}},
-		{name: "the scanner failed", ext: ".failed", answer: secret, status: StatusFailed, err: "could not scan"},
-		{name: "no answer", status: StatusTimeout, err: "in time"},
-		{name: "not JSON", ext: ".sarif", answer: secret, status: StatusFailed, err: "not a SARIF"},
-		{name: "an empty file", ext: ".sarif", status: StatusFailed, err: "not a SARIF"},
-		{name: "a line that is a secret", ext: ".sarif", answer: sarifOf(`[{"ruleId":"a","locations":[{"physicalLocation":{"region":{"startLine":"` + secret + `"}}}]}]`), status: StatusFailed, err: "not a SARIF"},
-		{name: "another version", ext: ".sarif", answer: `{"version":"1.0.0","runs":[{"results":[]}]}`, status: StatusFailed, err: "not a SARIF"},
-		{name: "no run", ext: ".sarif", answer: `{"version":"2.1.0","runs":[]}`, status: StatusFailed, err: "not a SARIF"},
-		{name: "a run that scanned nothing", ext: ".sarif", answer: sarifOf(`null`), status: StatusFailed, err: "not a SARIF"},
-		{name: "a run without results", ext: ".sarif", answer: `{"version":"2.1.0","runs":[{}]}`, status: StatusFailed, err: "not a SARIF"},
-		{name: "an answer over the limit", ext: ".sarif", answer: sarifOf(`[]`) + strings.Repeat(" ", maxSARIFBytes), status: StatusFailed, err: "over 16777216 bytes"},
+		{name: "the scanner failed", ext: ".failed", answer: secret, status: StatusFailed, reason: ReasonScanner, err: "could not scan"},
+		{name: "the scanner failed without a word", ext: ".failed", status: StatusFailed, reason: ReasonScanner, err: "could not scan"},
+		{name: "the scanner ran out of time", ext: ".failed", answer: "timeout\n", status: StatusTimeout, reason: ReasonTimeout, err: "ran out of time"},
+		{name: "a long story that starts with timeout", ext: ".failed", answer: "timeout" + strings.Repeat(" ", 20), status: StatusFailed, reason: ReasonScanner, err: "could not scan"},
+		{name: "no answer", status: StatusTimeout, reason: ReasonTimeout, err: "in time"},
+		{name: "not JSON", ext: ".sarif", answer: secret, status: StatusFailed, reason: ReasonAnswer, err: "not a SARIF"},
+		{name: "an empty file", ext: ".sarif", status: StatusFailed, reason: ReasonAnswer, err: "not a SARIF"},
+		{name: "a line that is a secret", ext: ".sarif", answer: sarifOf(`[{"ruleId":"a","locations":[{"physicalLocation":{"region":{"startLine":"` + secret + `"}}}]}]`), status: StatusFailed, reason: ReasonAnswer, err: "not a SARIF"},
+		{name: "another version", ext: ".sarif", answer: `{"version":"1.0.0","runs":[{"results":[]}]}`, status: StatusFailed, reason: ReasonAnswer, err: "not a SARIF"},
+		{name: "no run", ext: ".sarif", answer: `{"version":"2.1.0","runs":[]}`, status: StatusFailed, reason: ReasonAnswer, err: "not a SARIF"},
+		{name: "a run that scanned nothing", ext: ".sarif", answer: sarifOf(`null`), status: StatusFailed, reason: ReasonAnswer, err: "not a SARIF"},
+		{name: "a run without results", ext: ".sarif", answer: `{"version":"2.1.0","runs":[{}]}`, status: StatusFailed, reason: ReasonAnswer, err: "not a SARIF"},
+		{name: "an answer over the limit", ext: ".sarif", answer: sarifOf(`[]`) + strings.Repeat(" ", maxSARIFBytes), status: StatusFailed, reason: ReasonAnswer, err: "over 16777216 bytes"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -189,8 +193,11 @@ func TestScan_Statuses(t *testing.T) {
 				if got.Scanner != "fake" || got.Version != "1.2.3" || got.Image != "example.com/fake"+digest {
 					t.Errorf("got scanner %q %q %q, want what the settings say", got.Scanner, got.Version, got.Image)
 				}
-				if got.Status != tt.status || !slices.Equal(got.Findings, tt.findings) {
-					t.Errorf("got %s %v, want %s %v", got.Status, got.Findings, tt.status, tt.findings)
+				if got.Status != tt.status || got.Reason != tt.reason || !slices.Equal(got.Findings, tt.findings) {
+					t.Errorf("got %s %q %v, want %s %q %v", got.Status, got.Reason, got.Findings, tt.status, tt.reason, tt.findings)
+				}
+				if report.Bytes != int64(len(logText)) {
+					t.Errorf("got a log of %d bytes, want %d", report.Bytes, len(logText))
 				}
 				if (got.Err == nil) != (tt.err == "") || got.Err != nil && !strings.Contains(got.Err.Error(), tt.err) {
 					t.Errorf("got error %v, want %q", got.Err, tt.err)
@@ -306,7 +313,7 @@ func TestScan_FullBacklogScansNothingAtOnce(t *testing.T) {
 		f.pool.waiting <- struct{}{}
 	}
 	report, err := f.pool.Scan(t.Context(), t.Context(), key)
-	if err != nil || report.Results[0].Status != StatusFailed || !errors.Is(report.Results[0].Err, errBacklog) {
+	if err != nil || report.Results[0].Status != StatusFailed || !errors.Is(report.Results[0].Err, errBacklog) || report.Results[0].Reason != ReasonBacklog || report.Bytes != 0 {
 		t.Fatalf("got %+v, %v, want failed for the backlog", report, err)
 	}
 }
@@ -320,12 +327,15 @@ func TestScan_Stop(t *testing.T) {
 		for range 2 { // one has its turn, one waits for it
 			wg.Go(func() {
 				report, err := f.pool.Scan(wait, ctx, key)
-				if err != nil || report.Results[0].Status != StatusFailed || !errors.Is(report.Results[0].Err, errStopped) {
+				if err != nil || report.Results[0].Status != StatusFailed || !errors.Is(report.Results[0].Err, errStopped) || report.Results[0].Reason != ReasonStopped {
 					t.Errorf("got %+v, %v, want failed for the stop", report, err)
 				}
 			})
 		}
 		synctest.Wait()
+		if waiting, scanning := f.pool.Backlog(); waiting != 1 || scanning != 1 {
+			t.Errorf("got %d waiting and %d being scanned, want 1 and 1", waiting, scanning)
+		}
 		began := time.Now()
 		stopWaiting()
 		synctest.Wait()
@@ -345,7 +355,7 @@ func TestScan_StoredLogThatCannotBeRead(t *testing.T) {
 	f := newFixture(t, "fake")
 	f.pool.store = store{err: os.ErrPermission}
 	report, err := f.pool.Scan(t.Context(), t.Context(), key)
-	if err != nil || report.Results[0].Status != StatusFailed || !errors.Is(report.Results[0].Err, os.ErrPermission) {
+	if err != nil || report.Results[0].Status != StatusFailed || !errors.Is(report.Results[0].Err, os.ErrPermission) || report.Results[0].Reason != ReasonCopy {
 		t.Fatalf("got %+v, %v, want failed", report, err)
 	}
 	f.requireEmpty(t)
