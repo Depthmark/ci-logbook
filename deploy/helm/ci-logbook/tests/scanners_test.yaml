@@ -1,0 +1,61 @@
+suite: scanners
+release:
+  name: ci-logbook
+templates:
+  - configmap.yaml
+  - deployment.yaml
+values:
+  - ../ci/app-key-values.yaml
+tests:
+  - it: runs no scanner by default
+    asserts:
+      - notExists: {path: spec.template.spec.initContainers}
+        template: deployment.yaml
+      - notContains: {path: spec.template.spec.volumes, content: {name: spool}, any: true}
+        template: deployment.yaml
+      - notMatchRegex: {path: 'data["config.yaml"]', pattern: "(?m)^scan:"}
+        template: configmap.yaml
+
+  - it: runs a template's own image and command, for as long as logbook runs
+    template: deployment.yaml
+    set: {scanners: [{template: kingfisher}]}
+    asserts:
+      - lengthEqual: {path: spec.template.spec.initContainers, count: 1}
+      - equal: {path: "spec.template.spec.initContainers[0].name", value: kingfisher}
+      - equal: {path: "spec.template.spec.initContainers[0].restartPolicy", value: Always}
+      - matchRegex: {path: "spec.template.spec.initContainers[0].image", pattern: "^ghcr.io/mongodb/kingfisher@sha256:[0-9a-f]{64}$"}
+      - equal: {path: "spec.template.spec.initContainers[0].command[3]", value: scan}
+      - equal: {path: "spec.template.spec.initContainers[0].command[4]", value: kingfisher}
+      - contains: {path: "spec.template.spec.initContainers[0].env", content: {name: OK_EXIT_CODES, value: 0 200}}
+      - contains: {path: "spec.template.spec.initContainers[0].env", content: {name: SCAN_TIMEOUT, value: "590"}}
+
+  - it: gives a scanner the logs to read, its own answers and /tmp, and nothing of logbook's
+    template: deployment.yaml
+    set: {scanners: [{template: betterleaks}]}
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          value:
+            - {name: spool, mountPath: /spool, readOnly: true}
+            - {name: results-betterleaks, mountPath: /results}
+            - {name: tmp-betterleaks, mountPath: /tmp}
+      - lengthEqual: {path: "spec.template.spec.initContainers[0].env", count: 4}
+      - notExists: {path: "spec.template.spec.initContainers[0].envFrom"}
+      - equal: {path: "spec.template.spec.initContainers[0].securityContext.readOnlyRootFilesystem", value: true}
+      - equal: {path: "spec.template.spec.initContainers[0].securityContext.allowPrivilegeEscalation", value: false}
+      - equal: {path: "spec.template.spec.initContainers[0].resources.limits", value: {cpu: "1", memory: 1Gi}}
+      - contains: {path: "spec.template.spec.containers[0].volumeMounts", content: {name: results-betterleaks, mountPath: /var/spool/ci-logbook-results/betterleaks}}
+      - contains: {path: "spec.template.spec.containers[0].volumeMounts", content: {name: spool, mountPath: /var/spool/ci-logbook}}
+
+  - it: tells logbook what runs, and how long to wait
+    template: configmap.yaml
+    set: {scanTimeoutSeconds: 120, scanners: [{template: gitleaks}]}
+    asserts:
+      - matchRegex: {path: 'data["config.yaml"]', pattern: "image: ghcr.io/gitleaks/gitleaks@sha256:[0-9a-f]{64}\n    name: gitleaks\n    results_dir: /var/spool/ci-logbook-results/gitleaks\n    version: 8.30.1"}
+      - matchRegex: {path: 'data["config.yaml"]', pattern: "timeout: 120s"}
+
+  - it: keeps the default limits a scanner does not replace
+    template: deployment.yaml
+    set: {scanners: [{template: trufflehog, resources: {limits: {memory: 2Gi}}}]}
+    asserts:
+      - equal: {path: "spec.template.spec.initContainers[0].resources.limits", value: {cpu: "1", memory: 2Gi}}

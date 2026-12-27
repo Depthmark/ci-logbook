@@ -42,3 +42,24 @@ tests:
   - it: refuses a route on every hostname
     set: {httproute.enabled: true, httproute.parentRefs: [{name: gateway}]}
     asserts: [{failedTemplate: {errorPattern: httproute.parentRefs and httproute.hostnames are required}}]
+  - it: refuses an unknown template
+    set: {scanners: [{template: gitleaks}, {template: ggshield}]}
+    asserts: [{failedTemplate: {errorPattern: 'scanners\[1\].template "ggshield" is unknown: use one of betterleaks, gitleaks, kingfisher, trufflehog'}}]
+  - it: refuses a template with another command
+    set: {scanners: [{template: trufflehog, command: [trufflehog]}]}
+    asserts: [{failedTemplate: {errorPattern: 'scanners\[0\].command cannot be set with scanners\[0\].template'}}]
+  - it: refuses a template with another image
+    set: {scanners: [{template: trufflehog, image: "example.com/x@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}
+    asserts: [{failedTemplate: {errorPattern: 'scanners\[0\].image cannot be set with scanners\[0\].template'}}]
+  - it: needs a digest
+    set: {scanners: [{name: mine, version: "1", image: "example.com/x:1", command: [x]}]}
+    asserts: [{failedTemplate: {errorPattern: "scanners.*image"}}]
+  - it: needs a command for a scanner of your own
+    set: {scanners: [{name: mine, version: "1", image: "example.com/x@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}
+    asserts: [{failedTemplate: {errorPattern: 'scanners\[0\].command is required without scanners\[0\].template'}}]
+  - it: refuses two scanners with one name
+    set: {scanners: [{template: gitleaks}, {template: gitleaks}]}
+    asserts: [{failedTemplate: {errorPattern: 'scanners\[1\].name "gitleaks" is taken by scanners\[0\]'}}]
+  - it: refuses a scanner named as logbook's container
+    set: {scanners: [{name: logbook, version: "1", image: "example.com/x@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", command: [x]}]}
+    asserts: [{failedTemplate: {errorPattern: "is taken by logbook's own container"}}]
