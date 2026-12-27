@@ -76,6 +76,8 @@ When a job has no log, its `log not stored` line says why in `code`:
 | `log_too_large` | The log is over 5 GiB |
 | `stopped` | logbook stopped first: redeliver the delivery `delivery_id` from the App's settings |
 
+Until then, logbook tries again. Each failed attempt is a `log not stored yet` warning, whose `error` names the cause, such as a blocked connection. A log GitHub has not published yet is not one: it shows at `log_level: debug` only.
+
 ## Choose where tokens come from
 
 | Source | Set | logbook holds |

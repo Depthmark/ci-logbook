@@ -240,6 +240,19 @@ func TestSTSSource_RefusalsReturnNoToken(t *testing.T) {
 			},
 		},
 		{
+			name: "refused before github-sts, as Cilium does",
+			answer: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, "Access denied\r\n")
+			},
+			check: func(t *testing.T, err error) {
+				var e *STSError
+				if !errors.As(err, &e) || e.StatusCode != 403 || e.Code != "" || !strings.Contains(err.Error(), "network policy") {
+					t.Fatalf("got %v, want a 403 that says github-sts may not have answered", err)
+				}
+			},
+		},
+		{
 			name:   "upstream error with Retry-After",
 			answer: jsonAnswer(502, map[string]string{"Retry-After": "10"}, `{"error":"bad gateway","code":"upstream_error","trace_id":"t1"}`),
 			check: func(t *testing.T, err error) {
