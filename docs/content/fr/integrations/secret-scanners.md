@@ -38,6 +38,18 @@ Un secret affiché à l'envers, avec des espaces entre ses lettres, ou chiffré 
 
 Pour transmettre chaque journal tel quel, réglez `scanDecode: false`.
 
+## Les tâches qui livrent des secrets {#leak-rules}
+
+Un secret volé quitte souvent une tâche sans laisser de trace dans le journal, ou n'a aucun format qu'un analyseur connaît. `scanLeakRules: true` ajoute à `betterleaks` et à `gitleaks` trois règles sur la tâche elle-même :
+
+| Règle | Signale |
+| --- | --- |
+| `encoded-text-in-log` | Tout texte affiché en hexadécimal ou en nombres, donc aussi un mot de passe sans format connu. Demande `scanDecode` |
+| `script-dumps-or-sends-data` | Une étape dont le script lance `xxd`, `hexdump` ou `od`, ou appelle un tunnel, un collecteur de requêtes ou une adresse IP publique sans nom |
+| `all-secrets-in-one-step` | Une étape qui a reçu `toJSON(secrets)` |
+
+Elles sont inactives par défaut : un tel résultat est une raison de regarder la tâche, et pas toujours un secret. Elles manquent un secret qu'un programme envoie sans que son script le montre.
+
 ## Votre propre analyseur {#your-own-scanner}
 
 Omettez `template` et réglez `name`, `version`, `image` avec son empreinte, et `command`, à laquelle le chemin du journal est ajouté. L'analyseur doit écrire du SARIF 2.1.0 sur sa sortie standard, et son image doit contenir `sh` et `timeout`. Désactivez ses commentaires d'exclusion dans `command` : le chart ne les connaît pas. Le [contrat des analyseurs](https://github.com/Depthmark/ci-logbook/blob/main/spec/scanner-v1.md) dit le reste.

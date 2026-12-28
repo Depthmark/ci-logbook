@@ -103,6 +103,7 @@ api://AzureADTokenExchange
 {{- $templates := .Files.Get "files/scanners.yaml" | fromYaml -}}
 {{- $scanners := list -}}
 {{- $names := dict "logbook" "logbook's own container" -}}
+{{- $readsRules := "" -}}
 {{- range $i, $s := .Values.scanners -}}
 {{- $at := printf "scanners[%d]" $i -}}
 {{- $scanner := deepCopy $s -}}
@@ -132,6 +133,10 @@ api://AzureADTokenExchange
 {{- $_ := set $names $scanner.name $at -}}
 {{- $scanner = merge $scanner (dict "okExitCodes" (list 0) "resources" (dict "requests" (dict "cpu" "10m" "memory" "64Mi") "limits" (dict "cpu" "1" "memory" "1Gi"))) -}}
 {{- $scanners = append $scanners $scanner -}}
+{{- $readsRules = or $readsRules $scanner.rulesEnv -}}
+{{- end -}}
+{{- if and .Values.scanLeakRules (not $readsRules) -}}
+{{- fail "scanLeakRules needs the template betterleaks or gitleaks in scanners: no other one reads these rules" -}}
 {{- end -}}
 {{- toYaml (dict "scanners" $scanners) -}}
 {{- end }}

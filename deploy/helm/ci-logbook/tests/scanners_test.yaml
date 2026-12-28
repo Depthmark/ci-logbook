@@ -71,6 +71,15 @@ tests:
     asserts:
       - lengthEqual: {path: "spec.template.spec.initContainers[0].command", count: 6}
 
+  - it: gives the leak rules to the templates that read them, when asked to
+    template: deployment.yaml
+    set: {scanLeakRules: true, scanners: [{template: betterleaks}, {template: gitleaks}, {template: trufflehog}]}
+    asserts:
+      - equal: {path: "spec.template.spec.initContainers[0].env[4].name", value: GITLEAKS_CONFIG_TOML}
+      - matchRegex: {path: "spec.template.spec.initContainers[0].env[4].value", pattern: "useDefault = true"}
+      - equal: {path: "spec.template.spec.initContainers[1].env[4].name", value: GITLEAKS_CONFIG_TOML}
+      - lengthEqual: {path: "spec.template.spec.initContainers[2].env", count: 4}
+
   - it: tells logbook what runs, and how long to wait
     template: configmap.yaml
     set: {scanTimeoutSeconds: 120, scanners: [{template: gitleaks}]}

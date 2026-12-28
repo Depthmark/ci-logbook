@@ -37,6 +37,18 @@ A secret printed backwards, with spaces between its letters, or encrypted is not
 
 To pass each log on as it is, set `scanDecode: false`.
 
+## Jobs that hand out secrets {#leak-rules}
+
+A stolen secret often leaves a job without a trace of it in the log, or has no format that a scanner knows. `scanLeakRules: true` adds three rules about the job itself to `betterleaks` and `gitleaks`:
+
+| Rule | Reports |
+| --- | --- |
+| `encoded-text-in-log` | Any text printed as hex or numbers, so also a password with no known format. Needs `scanDecode` |
+| `script-dumps-or-sends-data` | A step whose script runs `xxd`, `hexdump` or `od`, or calls a tunnel, a request catcher or a bare public IP address |
+| `all-secrets-in-one-step` | A step that was given `toJSON(secrets)` |
+
+They are off by default: such a finding is a reason to look at the job, and not always a secret. They miss a secret that a program sends out without showing it in its script.
+
 ## Your own scanner {#your-own-scanner}
 
 Leave `template` out and set `name`, `version`, `image` with its digest, and `command`, to which the log's path is added. The scanner must write SARIF 2.1.0 on its standard output, and its image needs `sh` and `timeout`. Turn off its ignore comments in `command`: the chart does not know them. The [scanner contract](https://github.com/Depthmark/ci-logbook/blob/main/spec/scanner-v1.md) says the rest.

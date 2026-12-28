@@ -1,0 +1,31 @@
+# What `scanLeakRules` adds to a scanner's own rules: how a job looks when it
+# hands out secrets, even when none is in its log. Betterleaks and Gitleaks
+# both read this file.
+[extend]
+useDefault = true
+
+# logbook writes decoded_secret when it decodes a text (spec/scanner-v1.md).
+[[rules]]
+id = "encoded-text-in-log"
+description = "A text printed as hex or as numbers, which GitHub does not mask"
+regex = '''decoded_secret="([^\n]{16,})"'''
+keywords = ["decoded_secret="]
+
+# GitHub writes the script of each step in the log, in this colour.
+# shortcut: a public address after a private one on the same script line is
+# missed; list the public ranges in regex if a real job does that.
+[[rules]]
+id = "script-dumps-or-sends-data"
+description = "A step whose script prints bytes as hex or numbers, or calls a tunnel, a request catcher or a bare public IP address"
+regex = '''\x1b\[36;1m[^\n]*?(\b(?:xxd|hexdump|od)\s+-[^\n]*|webhook\.site|\.lhr\.life|localhost\.run|\bdnslog\.cn|\.oast\.|\.trycloudflare\.com|\.ngrok[.-]|https?://\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})'''
+[[rules.allowlists]]
+description = "Private and local addresses"
+regexTarget = "match"
+regexes = ['''https?://(?:127\.|10\.|0\.0\.0\.0|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.)''']
+
+# The secrets context as JSON always holds github_token.
+[[rules]]
+id = "all-secrets-in-one-step"
+description = "A step that got toJSON(secrets), so every secret of the repository"
+regex = '''("github_token"): "\*\*\*"'''
+keywords = ["github_token"]
