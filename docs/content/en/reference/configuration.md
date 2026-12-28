@@ -56,6 +56,7 @@ A mistake stops the start: a key logbook does not know, a value out of its range
 | --- | --- | --- |
 | `scan.spool_dir` | None | The folder scanners read logs from. Required with a scanner |
 | `scan.timeout` | `10m` | The time all the scanners get for one log, from `1s` to `1h` |
+| `scan.decode` | `true` | [Decode hex and numbers](../../integrations/secret-scanners/#hidden-secrets) for the scanners |
 | `scan.scanners` | None | Each scanner's `name`, `version`, `image` with its digest, and `results_dir` |
 | `alert.check_run.enabled` | `false` | Write [a check run](../../operations/found-secrets/#the-check-run) when a secret is found |
 | `alert.check_run.sts_identity` | None | The trust policy that allows `checks: write`. Required with `token.source: sts` |

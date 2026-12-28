@@ -47,12 +47,43 @@ tests:
       - contains: {path: "spec.template.spec.containers[0].volumeMounts", content: {name: results-betterleaks, mountPath: /var/spool/ci-logbook-results/betterleaks}}
       - contains: {path: "spec.template.spec.containers[0].volumeMounts", content: {name: spool, mountPath: /var/spool/ci-logbook}}
 
+  - it: lets no comment in a log hide a secret from a template
+    template: deployment.yaml
+    set: {scanners: [{template: betterleaks}, {template: gitleaks}, {template: kingfisher}, {template: trufflehog}]}
+    asserts:
+      - contains: {path: "spec.template.spec.initContainers[0].command", content: --ignore-gitleaks-allow}
+      - contains: {path: "spec.template.spec.initContainers[1].command", content: --ignore-gitleaks-allow}
+      - contains: {path: "spec.template.spec.initContainers[2].command", content: --no-ignore}
+      - contains: {path: "spec.template.spec.initContainers[3].command", content: --no-ignore-tag}
+
+  - it: honours those comments when asked to
+    template: deployment.yaml
+    set: {scanHonorIgnoreComments: true, scanners: [{template: betterleaks}, {template: gitleaks}, {template: kingfisher}, {template: trufflehog}]}
+    asserts:
+      - notContains: {path: "spec.template.spec.initContainers[0].command", content: --ignore-gitleaks-allow}
+      - notContains: {path: "spec.template.spec.initContainers[1].command", content: --ignore-gitleaks-allow}
+      - notContains: {path: "spec.template.spec.initContainers[2].command", content: --no-ignore}
+      - notContains: {path: "spec.template.spec.initContainers[3].command", content: --no-ignore-tag}
+
+  - it: adds nothing to the command of a scanner of your own
+    template: deployment.yaml
+    set: {scanners: [{name: mine, version: "1", image: "example.com/x@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", command: [x, scan]}]}
+    asserts:
+      - lengthEqual: {path: "spec.template.spec.initContainers[0].command", count: 6}
+
   - it: tells logbook what runs, and how long to wait
     template: configmap.yaml
     set: {scanTimeoutSeconds: 120, scanners: [{template: gitleaks}]}
     asserts:
       - matchRegex: {path: 'data["config.yaml"]', pattern: "image: ghcr.io/gitleaks/gitleaks@sha256:[0-9a-f]{64}\n    name: gitleaks\n    results_dir: /var/spool/ci-logbook-results/gitleaks\n    version: 8.30.1"}
       - matchRegex: {path: 'data["config.yaml"]', pattern: "timeout: 120s"}
+      - matchRegex: {path: 'data["config.yaml"]', pattern: "decode: true"}
+
+  - it: leaves a log as it is when asked to
+    template: configmap.yaml
+    set: {scanDecode: false, scanners: [{template: gitleaks}]}
+    asserts:
+      - matchRegex: {path: 'data["config.yaml"]', pattern: "decode: false"}
 
   - it: keeps the default limits a scanner does not replace
     template: deployment.yaml

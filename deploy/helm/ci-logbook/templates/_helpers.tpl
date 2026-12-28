@@ -93,7 +93,7 @@ api://AzureADTokenExchange
 {{- range (include "ci-logbook.scanners" . | fromYaml).scanners -}}
 {{- $scanners = append $scanners (dict "name" .name "version" .version "image" .image "results_dir" (printf "/var/spool/ci-logbook-results/%s" .name)) -}}
 {{- end -}}
-{{- $_ := set $config "scan" (dict "spool_dir" "/var/spool/ci-logbook" "timeout" (printf "%ds" (int .Values.scanTimeoutSeconds)) "scanners" $scanners) -}}
+{{- $_ := set $config "scan" (dict "spool_dir" "/var/spool/ci-logbook" "timeout" (printf "%ds" (int .Values.scanTimeoutSeconds)) "decode" .Values.scanDecode "scanners" $scanners) -}}
 {{- end -}}
 {{- toYaml $config -}}
 {{- end }}
@@ -116,6 +116,9 @@ api://AzureADTokenExchange
 {{- end -}}
 {{- end -}}
 {{- $scanner = merge $scanner (dict "name" $s.template) (get $templates $s.template) -}}
+{{- if not $.Values.scanHonorIgnoreComments -}}
+{{- $_ := set $scanner "command" (concat $scanner.command $scanner.noIgnoreComments) -}}
+{{- end -}}
 {{- else -}}
 {{- range list "name" "version" "image" "command" -}}
 {{- if not (get $s .) -}}

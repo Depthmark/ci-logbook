@@ -101,7 +101,9 @@ type Scanner struct {
 type Config struct {
 	SpoolDir string
 	// Timeout bounds one log's scan, by all scanners at once.
-	Timeout  time.Duration
+	Timeout time.Duration
+	// Decode has the scanners read what a log hides as hex or as numbers.
+	Decode   bool
 	Scanners []Scanner
 }
 
@@ -163,7 +165,8 @@ type Report struct {
 	// Waited is how long the log waited for its turn, and Took how long its
 	// scan then lasted.
 	Waited, Took time.Duration
-	// Bytes is the size of the log the scanners got, or 0 when they got none.
+	// Bytes is the size of the log the scanners got, without its decoded text,
+	// or 0 when they got none.
 	Bytes int64
 }
 
@@ -205,6 +208,7 @@ type Pool struct {
 	store    Opener
 	spool    *os.Root
 	timeout  time.Duration
+	decode   bool
 	scanners []scanner
 	waiting  chan struct{}
 	turn     chan struct{}
@@ -225,7 +229,7 @@ func New(cfg Config, store Opener) (*Pool, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
-	p := &Pool{store: store, timeout: cfg.Timeout, waiting: make(chan struct{}, maxWaiting), turn: make(chan struct{}, 1)}
+	p := &Pool{store: store, timeout: cfg.Timeout, decode: cfg.Decode, waiting: make(chan struct{}, maxWaiting), turn: make(chan struct{}, 1)}
 	if len(cfg.Scanners) == 0 {
 		return p, nil
 	}
@@ -347,8 +351,8 @@ func (r *Report) end(reason Reason, err error) {
 	}
 }
 
-// put writes the decompressed log to the spool, where it appears whole, and
-// returns its size.
+// put writes the decompressed log to the spool, decoded when p says so. It
+// appears there whole. put returns the size of the log.
 func (p *Pool) put(ctx context.Context, id, key string) (int64, error) {
 	stored, err := p.store.Open(ctx, key)
 	if err != nil {
@@ -363,7 +367,11 @@ func (p *Pool) put(ctx context.Context, id, key string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	size, err := io.Copy(f, untilDone{ctx, log})
+	write := io.Copy
+	if p.decode {
+		write = decode
+	}
+	size, err := write(f, untilDone{ctx, log})
 	if err != nil {
 		_ = f.Close()
 		return 0, err

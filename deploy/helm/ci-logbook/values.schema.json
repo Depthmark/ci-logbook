@@ -282,11 +282,13 @@
         }
       }
     },
+    "scanHonorIgnoreComments": {"type": "boolean"},
     "scanTimeoutSeconds": {
       "type": "integer",
       "minimum": 30,
       "maximum": 3600
     },
+    "scanDecode": {"type": "boolean"},
     "serviceAccount": {
       "type": "object",
       "additionalProperties": false,

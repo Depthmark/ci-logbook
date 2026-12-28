@@ -2,6 +2,7 @@ package scan
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -35,8 +36,11 @@ func sarifOf(results string) string {
 	return `{"version":"2.1.0","runs":[{"results":` + results + `}]}`
 }
 
-// store holds one log, compressed as a sink does.
-type store struct{ err error }
+// store holds one log, logText unless log is set, compressed as a sink does.
+type store struct {
+	err error
+	log string
+}
 
 func (s store) Open(_ context.Context, k string) (io.ReadCloser, error) {
 	if s.err != nil {
@@ -47,7 +51,7 @@ func (s store) Open(_ context.Context, k string) (io.ReadCloser, error) {
 	}
 	var b bytes.Buffer
 	z := gzip.NewWriter(&b)
-	_, _ = io.WriteString(z, logText)
+	_, _ = io.WriteString(z, cmp.Or(s.log, logText))
 	_ = z.Close()
 	return io.NopCloser(&b), nil
 }
