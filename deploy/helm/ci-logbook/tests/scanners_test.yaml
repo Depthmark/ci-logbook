@@ -77,6 +77,13 @@ tests:
     asserts:
       - matchRegex: {path: 'data["config.yaml"]', pattern: "image: ghcr.io/gitleaks/gitleaks@sha256:[0-9a-f]{64}\n    name: gitleaks\n    results_dir: /var/spool/ci-logbook-results/gitleaks\n    version: 8.30.1"}
       - matchRegex: {path: 'data["config.yaml"]', pattern: "timeout: 120s"}
+      - matchRegex: {path: 'data["config.yaml"]', pattern: "decode: true"}
+
+  - it: leaves a log as it is when asked to
+    template: configmap.yaml
+    set: {scanDecode: false, scanners: [{template: gitleaks}]}
+    asserts:
+      - matchRegex: {path: 'data["config.yaml"]', pattern: "decode: false"}
 
   - it: keeps the default limits a scanner does not replace
     template: deployment.yaml

@@ -30,6 +30,14 @@ Mesuré le 2026-12-26 avec 13 sortes de secrets, écrits en clair et en base64 j
 
 Chaque analyseur saute une ligne qui contient son propre commentaire, comme `gitleaks:allow` ou `trufflehog:ignore`. Cela convient à du code relu, mais n'importe quelle tâche peut en afficher un à côté d'un secret. Les modèles ne tiennent donc pas compte de ces commentaires. Pour les respecter dans tous les journaux, réglez `scanHonorIgnoreComments: true`.
 
+## Les secrets affichés en hexadécimal ou en nombres {#hidden-secrets}
+
+GitHub masque un secret dans un journal, mais pas sa forme hexadécimale ni la liste de ses octets en nombres. Une personne qui peut lancer une tâche affiche un secret ainsi pour le lire. logbook décode les deux formes avant que les analyseurs lisent le journal, et le numéro de ligne qu'ils donnent reste juste. Le journal stocké ne change pas.
+
+Un secret affiché à l'envers, avec des espaces entre ses lettres, ou chiffré n'est pas trouvé.
+
+Pour transmettre chaque journal tel quel, réglez `scanDecode: false`.
+
 ## Votre propre analyseur {#your-own-scanner}
 
 Omettez `template` et réglez `name`, `version`, `image` avec son empreinte, et `command`, à laquelle le chemin du journal est ajouté. L'analyseur doit écrire du SARIF 2.1.0 sur sa sortie standard, et son image doit contenir `sh` et `timeout`. Désactivez ses commentaires d'exclusion dans `command` : le chart ne les connaît pas. Le [contrat des analyseurs](https://github.com/Depthmark/ci-logbook/blob/main/spec/scanner-v1.md) dit le reste.

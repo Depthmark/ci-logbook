@@ -100,6 +100,8 @@ type ScanConfig struct {
 	SpoolDir string `yaml:"spool_dir"`
 	// Timeout bounds the scan of one log.
 	Timeout time.Duration `yaml:"timeout"`
+	// Decode has the scanners read what a log hides as hex or as numbers.
+	Decode bool `yaml:"decode"`
 	// Scanners may be empty: no log is then scanned.
 	Scanners []ScannerConfig `yaml:"scanners"`
 }
@@ -228,7 +230,7 @@ func defaults() *Settings {
 		Webhook: WebhookConfig{MaxBodyBytes: defaultMaxBodyBytes},
 		Queue:   QueueConfig{Capacity: 10_000},
 		GitHub:  GitHubConfig{APIURL: "https://api.github.com"},
-		Scan:    ScanConfig{Timeout: 10 * time.Minute},
+		Scan:    ScanConfig{Timeout: 10 * time.Minute, Decode: true},
 		Metrics: MetricsConfig{Port: 9090},
 		Tracing: TracingConfig{SampleRatio: 1},
 	}
@@ -311,12 +313,11 @@ func applyEnv(cfg *Settings) error {
 	if err := envInt("LOGBOOK_METRICS_PORT", &cfg.Metrics.Port); err != nil {
 		return err
 	}
-	if v := os.Getenv("LOGBOOK_ALERT_CHECK_RUN_ENABLED"); v != "" {
-		enabled, err := strconv.ParseBool(v)
-		if err != nil {
-			return fmt.Errorf("%w: LOGBOOK_ALERT_CHECK_RUN_ENABLED must be true or false (got %q)", ErrInvalid, v)
-		}
-		cfg.Alert.CheckRun.Enabled = enabled
+	if err := envBool("LOGBOOK_ALERT_CHECK_RUN_ENABLED", &cfg.Alert.CheckRun.Enabled); err != nil {
+		return err
+	}
+	if err := envBool("LOGBOOK_SCAN_DECODE", &cfg.Scan.Decode); err != nil {
+		return err
 	}
 	if v := os.Getenv("LOGBOOK_TRACING_SAMPLE_RATIO"); v != "" {
 		ratio, err := strconv.ParseFloat(v, 64)
@@ -348,6 +349,19 @@ func envDuration(name string, dst *time.Duration) error {
 		return fmt.Errorf("%w: %s must be a duration such as 15s (got %q)", ErrInvalid, name, v)
 	}
 	*dst = d
+	return nil
+}
+
+func envBool(name string, dst *bool) error {
+	v := os.Getenv(name)
+	if v == "" {
+		return nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return fmt.Errorf("%w: %s must be true or false (got %q)", ErrInvalid, name, v)
+	}
+	*dst = b
 	return nil
 }
 
@@ -485,7 +499,7 @@ func (r RunnerConfig) Mappings() []runner.Mapping {
 
 // Config returns the settings of the scan package.
 func (s ScanConfig) Config() scan.Config {
-	out := scan.Config{SpoolDir: s.SpoolDir, Timeout: s.Timeout}
+	out := scan.Config{SpoolDir: s.SpoolDir, Timeout: s.Timeout, Decode: s.Decode}
 	for _, c := range s.Scanners {
 		out.Scanners = append(out.Scanners, scan.Scanner{Name: c.Name, Version: c.Version, Image: c.Image, ResultsDir: c.ResultsDir})
 	}

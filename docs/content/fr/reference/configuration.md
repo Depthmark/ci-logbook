@@ -57,6 +57,7 @@ Une erreur empêche le démarrage : une clé que logbook ne connaît pas, une v
 | --- | --- | --- |
 | `scan.spool_dir` | Aucun | Le dossier où les analyseurs lisent les journaux. Obligatoire avec un analyseur |
 | `scan.timeout` | `10m` | Le temps que tous les analyseurs ont pour un journal, de `1s` à `1h` |
+| `scan.decode` | `true` | [Décoder l'hexadécimal et les nombres](../../integrations/secret-scanners/#hidden-secrets) pour les analyseurs |
 | `scan.scanners` | Aucun | Pour chaque analyseur : `name`, `version`, `image` avec son empreinte, et `results_dir` |
 | `alert.check_run.enabled` | `false` | Écrire [un check run](../../operations/found-secrets/#the-check-run) quand un secret est trouvé |
 | `alert.check_run.sts_identity` | Aucune | La politique de confiance qui permet `checks: write`. Obligatoire avec `token.source: sts` |
