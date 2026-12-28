@@ -1,0 +1,32 @@
+# Every scanner template, and one scanner of your own.
+webhook:
+  existingSecret: ci-logbook
+storage:
+  existingClaim: ci-logbook
+policy:
+  apiVersion: logbook/v1
+  kind: CapturePolicy
+  rules:
+    - name: everything-raw
+      match:
+        runner.labels: "*"
+      capture: {mode: raw, class: ops}
+token:
+  source: app
+  app:
+    id: 6386524
+    existingSecret: ci-logbook
+scanTimeoutSeconds: 120
+scanners:
+  - template: betterleaks
+  - template: gitleaks
+  - template: kingfisher
+  - template: trufflehog
+    resources: {limits: {memory: 2Gi}}
+  # Always fails, which must cost nothing but its own answer.
+  - name: broken
+    version: "1.37"
+    image: docker.io/library/busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+    command: [sh, -c, exit 3]
+networkPolicy:
+  enabled: true

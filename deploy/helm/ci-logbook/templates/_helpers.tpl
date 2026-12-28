@@ -88,7 +88,49 @@ api://AzureADTokenExchange
 {{- end -}}
 {{- end -}}
 {{- $_ := set $config "token" $token -}}
+{{- if .Values.scanners -}}
+{{- $scanners := list -}}
+{{- range (include "ci-logbook.scanners" . | fromYaml).scanners -}}
+{{- $scanners = append $scanners (dict "name" .name "version" .version "image" .image "results_dir" (printf "/var/spool/ci-logbook-results/%s" .name)) -}}
+{{- end -}}
+{{- $_ := set $config "scan" (dict "spool_dir" "/var/spool/ci-logbook" "timeout" (printf "%ds" (int .Values.scanTimeoutSeconds)) "scanners" $scanners) -}}
+{{- end -}}
 {{- toYaml $config -}}
+{{- end }}
+
+{{/* `scanners`, each complete: its template filled in, its defaults set. */}}
+{{- define "ci-logbook.scanners" -}}
+{{- $templates := .Files.Get "files/scanners.yaml" | fromYaml -}}
+{{- $scanners := list -}}
+{{- $names := dict "logbook" "logbook's own container" -}}
+{{- range $i, $s := .Values.scanners -}}
+{{- $at := printf "scanners[%d]" $i -}}
+{{- $scanner := deepCopy $s -}}
+{{- if $s.template -}}
+{{- if not (hasKey $templates $s.template) -}}
+{{- fail (printf "%s.template %q is unknown: use one of %s, or set name, version, image and command" $at $s.template (keys $templates | sortAlpha | join ", ")) -}}
+{{- end -}}
+{{- range list "name" "version" "image" "command" "okExitCodes" -}}
+{{- if hasKey $s . -}}
+{{- fail (printf "%s.%s cannot be set with %s.template, whose image and command were tested together: leave template out to run your own" $at . $at) -}}
+{{- end -}}
+{{- end -}}
+{{- $scanner = merge $scanner (dict "name" $s.template) (get $templates $s.template) -}}
+{{- else -}}
+{{- range list "name" "version" "image" "command" -}}
+{{- if not (get $s .) -}}
+{{- fail (printf "%s.%s is required without %s.template" $at . $at) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- with get $names $scanner.name -}}
+{{- fail (printf "%s.name %q is taken by %s" $at $scanner.name .) -}}
+{{- end -}}
+{{- $_ := set $names $scanner.name $at -}}
+{{- $scanner = merge $scanner (dict "okExitCodes" (list 0) "resources" (dict "requests" (dict "cpu" "10m" "memory" "64Mi") "limits" (dict "cpu" "1" "memory" "1Gi"))) -}}
+{{- $scanners = append $scanners $scanner -}}
+{{- end -}}
+{{- toYaml (dict "scanners" $scanners) -}}
 {{- end }}
 
 {{/* What logbook would refuse at startup, refused here with the value's name.

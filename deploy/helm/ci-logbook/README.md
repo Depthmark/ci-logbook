@@ -78,6 +78,30 @@ When a job has no log, its `log not stored` line says why in `code`:
 
 Until then, logbook tries again. Each failed attempt is a `log not stored yet` warning, whose `error` names the cause, such as a blocked connection. A log GitHub has not published yet is not one: it shows at `log_level: debug` only.
 
+## Look for secrets in the stored logs
+
+Name one scanner or more. Each runs its vendor's own image beside logbook, and reads every log once it is stored:
+
+```yaml
+scanners:
+  - template: betterleaks
+```
+
+A finding is a `secret found in a job log` line, with the scanner, its rule and the line number, never the secret. A log a scanner could not read whole, or in `scanTimeoutSeconds`, is a `log not scanned` line, and never counts as clean.
+
+| Template | Found, of 585 fake secrets | Real job logs with a false alarm, of 65 | Time for 100 MB |
+| --- | --- | --- | --- |
+| `betterleaks` | 91% | 1 | 3 s |
+| `gitleaks` | 85% | 5 | 69 s |
+| `trufflehog` | 72% | 5 | 5 s |
+| `kingfisher` | 70% | 0 | 11 s |
+
+Measured on 2026-12-26 with 13 kinds of secret, written plainly and in base64 up to three times over. No scanner finds most passwords that have no known format.
+
+To run another scanner, leave `template` out and set `name`, `version`, `image` with its digest, and `command`, to which the log's path is added. It must write SARIF 2.1.0 on its standard output, and its image needs `sh` and `timeout`. The [contract](../../../spec/scanner-v1.md) says the rest.
+
+The templates' commands call no outside service. A scanner shares the pod's network all the same, so limit it with a network policy. The chart's own, `networkPolicy.enabled`, leaves port 443 open to every address: with Cilium, write a policy that names the hosts instead.
+
 ## Choose where tokens come from
 
 | Source | Set | logbook holds |
@@ -155,6 +179,8 @@ A pod reads its Secrets when it starts. A change to the values restarts it; a ch
 | resources.limits.memory | string | `"128Mi"` |  |
 | resources.requests.cpu | string | `"10m"` |  |
 | resources.requests.memory | string | `"32Mi"` |  |
+| scanTimeoutSeconds | int | `600` | Seconds the scanners get for one log, all together. A log that needs longer is stored, and reported as not scanned |
+| scanners | list | `[]` | Secret scanners that read each stored log, each in a container of its own. An entry is `template: betterleaks`, `gitleaks`, `kingfisher` or `trufflehog`, or your own `name`, `version`, `image` with its digest, `command` and `okExitCodes`. `resources` replaces the defaults: a limit of 1 CPU and 1Gi |
 | securityContext.allowPrivilegeEscalation | bool | `false` |  |
 | securityContext.capabilities.drop[0] | string | `"ALL"` |  |
 | securityContext.readOnlyRootFilesystem | bool | `true` |  |

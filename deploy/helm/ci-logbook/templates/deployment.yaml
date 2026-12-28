@@ -1,3 +1,4 @@
+{{- $scanners := (include "ci-logbook.scanners" . | fromYaml).scanners -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -33,6 +34,39 @@ spec:
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with $scanners }}
+      # Sidecars, so that they stop after logbook and its last scan.
+      initContainers:
+        {{- range . }}
+        - name: {{ .name }}
+          image: {{ .image | quote }}
+          restartPolicy: Always
+          command:
+            - sh
+            - -c
+            - |
+              {{- $.Files.Get "files/scan.sh" | trim | nindent 14 }}
+            - scan
+            {{- toYaml .command | nindent 12 }}
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: OK_EXIT_CODES, value: {{ join " " .okExitCodes | quote }}}
+            # Less than logbook waits, so that the scanner is done with a slow
+            # log when the next one gets its turn.
+            - {name: SCAN_TIMEOUT, value: {{ sub $.Values.scanTimeoutSeconds 10 | quote }}}
+            - name: MEMORY_KIB
+              valueFrom:
+                resourceFieldRef: {resource: limits.memory, divisor: 1Ki}
+          securityContext:
+            {{- toYaml $.Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .resources | nindent 12 }}
+          volumeMounts:
+            - {name: spool, mountPath: /spool, readOnly: true}
+            - {name: results-{{ .name }}, mountPath: /results}
+            - {name: tmp-{{ .name }}, mountPath: /tmp}
+        {{- end }}
+      {{- end }}
       containers:
         - name: logbook
           image: {{ include "ci-logbook.image" . | quote }}
@@ -76,6 +110,12 @@ spec:
             {{- if include "ci-logbook.tokenAudience" . }}
             - {name: token, mountPath: /var/run/secrets/ci-logbook, readOnly: true}
             {{- end }}
+            {{- if $scanners }}
+            - {name: spool, mountPath: /var/spool/ci-logbook}
+            {{- end }}
+            {{- range $scanners }}
+            - {name: results-{{ .name }}, mountPath: /var/spool/ci-logbook-results/{{ .name }}}
+            {{- end }}
       volumes:
         - name: config
           configMap:
@@ -118,6 +158,18 @@ spec:
                   audience: {{ . | quote }}
                   expirationSeconds: 3600
               {{- end }}
+        {{- end }}
+        {{- if $scanners }}
+        # One decompressed log at a time, of 5 GiB at most. Past a sizeLimit the
+        # kubelet evicts the pod, so each one is over what can be written.
+        - name: spool
+          emptyDir: {sizeLimit: 6Gi}
+        {{- end }}
+        {{- range $scanners }}
+        - name: results-{{ .name }}
+          emptyDir: {sizeLimit: 64Mi}
+        - name: tmp-{{ .name }}
+          emptyDir: {sizeLimit: 1Gi}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

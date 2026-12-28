@@ -70,6 +70,11 @@ token:
 # -- Other `logbook` settings, written as in its own configuration file: `server.log_level`, `server.shutdown_timeout`, `webhook.max_body_bytes`, `queue.capacity`, `github.api_url` and `runner.classes`
 config: {}
 
+# -- Secret scanners that read each stored log, each in a container of its own. An entry is `template: betterleaks`, `gitleaks`, `kingfisher` or `trufflehog`, or your own `name`, `version`, `image` with its digest, `command` and `okExitCodes`. `resources` replaces the defaults: a limit of 1 CPU and 1Gi
+scanners: []
+# -- Seconds the scanners get for one log, all together. A log that needs longer is stored, and reported as not scanned
+scanTimeoutSeconds: 600
+
 serviceAccount:
   # -- Create a ServiceAccount
   create: true
