@@ -370,13 +370,18 @@ func TestService_OneTraceIDFromDeliveryToAlert(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	ran := make(chan struct{})
-	go func() { defer close(ran); svc.worker.Run(ctx) }()
+	// Delivered before the worker runs, which could log ahead of the webhook.
 	traceOf := map[string]string{"captured": deliver("captured")}
+	go func() { defer close(ran); svc.worker.Run(ctx) }()
+	var spooled []string
 	for deadline := time.Now().Add(20 * time.Second); !strings.Contains(logs.String(), `"msg":"job finished"`); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the job never finished:\n%s", logs)
 		}
-		spooled, _ := filepath.Glob(filepath.Join(spool, "*.log"))
+		if len(spooled) > 0 {
+			continue // A second answer could be swept while it is written.
+		}
+		spooled, _ = filepath.Glob(filepath.Join(spool, "*.log"))
 		for _, p := range spooled { // the scanner
 			answer := `{"version":"2.1.0","runs":[{"results":[{"ruleId":"github-pat","message":{"text":"` + leaked + `"},"locations":[{"physicalLocation":{"region":{"startLine":1}}}]}]}]}`
 			name := filepath.Join(results, strings.TrimSuffix(filepath.Base(p), ".log"))
