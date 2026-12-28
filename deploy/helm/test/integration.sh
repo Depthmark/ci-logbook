@@ -159,7 +159,9 @@ def token(seed):
 plain, hidden = token(1), token(2)
 twice = base64.b64encode(base64.b64encode(hidden.encode())).decode()
 at = "2026-12-26T13:00:00.0000000Z "
-open(sys.argv[1], "w").write("".join(at + l + "\n" for l in ("hello", "make build", "GH_TOKEN=" + plain, "ok", twice, "bye")))
+# Each scanner's own way to skip a line, which a job must not be able to use.
+skip = " # gitleaks:allow betterleaks:allow trufflehog:ignore kingfisher:ignore"
+open(sys.argv[1], "w").write("".join(at + l + "\n" for l in ("hello", "make build", "GH_TOKEN=" + plain + skip, "ok", twice, "bye")))
 open(sys.argv[2], "w").write("\n".join((plain, hidden, twice)) + "\n")
 EOF
 cat > "$tmp/nginx.conf" <<'EOF'

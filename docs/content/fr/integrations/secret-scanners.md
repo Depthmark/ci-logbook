@@ -26,9 +26,13 @@ Un secret trouvé est une ligne `secret found in a job log`, avec l'analyseur, s
 
 Mesuré le 2026-12-26 avec 13 sortes de secrets, écrits en clair et en base64 jusqu'à trois fois de suite. Aucun analyseur ne trouve la plupart des mots de passe sans format connu.
 
+## Les commentaires qui cachent un secret {#ignore-comments}
+
+Chaque analyseur saute une ligne qui contient son propre commentaire, comme `gitleaks:allow` ou `trufflehog:ignore`. Cela convient à du code relu, mais n'importe quelle tâche peut en afficher un à côté d'un secret. Les modèles ne tiennent donc pas compte de ces commentaires. Pour les respecter dans tous les journaux, réglez `scanHonorIgnoreComments: true`.
+
 ## Votre propre analyseur {#your-own-scanner}
 
-Omettez `template` et réglez `name`, `version`, `image` avec son empreinte, et `command`, à laquelle le chemin du journal est ajouté. L'analyseur doit écrire du SARIF 2.1.0 sur sa sortie standard, et son image doit contenir `sh` et `timeout`. Le [contrat des analyseurs](https://github.com/Depthmark/ci-logbook/blob/main/spec/scanner-v1.md) dit le reste.
+Omettez `template` et réglez `name`, `version`, `image` avec son empreinte, et `command`, à laquelle le chemin du journal est ajouté. L'analyseur doit écrire du SARIF 2.1.0 sur sa sortie standard, et son image doit contenir `sh` et `timeout`. Désactivez ses commentaires d'exclusion dans `command` : le chart ne les connaît pas. Le [contrat des analyseurs](https://github.com/Depthmark/ci-logbook/blob/main/spec/scanner-v1.md) dit le reste.
 
 ## Garder les journaux dans le pod {#keep-the-logs-in-the-pod}
 

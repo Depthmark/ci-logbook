@@ -282,6 +282,7 @@
         }
       }
     },
+    "scanHonorIgnoreComments": {"type": "boolean"},
     "scanTimeoutSeconds": {
       "type": "integer",
       "minimum": 30,
