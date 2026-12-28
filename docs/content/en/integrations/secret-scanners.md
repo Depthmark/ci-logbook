@@ -25,9 +25,13 @@ A finding is a `secret found in a job log` line, with the scanner, its rule and 
 
 Measured on 2026-12-26 with 13 kinds of secret, written plainly and in base64 up to three times over. No scanner finds most passwords that have no known format.
 
+## Comments that hide a secret {#ignore-comments}
+
+Each scanner skips a line that holds a comment of its own, such as `gitleaks:allow` or `trufflehog:ignore`. That suits reviewed code, but any job can print one beside a secret. The templates therefore ignore these comments. To honour them on every log, set `scanHonorIgnoreComments: true`.
+
 ## Your own scanner {#your-own-scanner}
 
-Leave `template` out and set `name`, `version`, `image` with its digest, and `command`, to which the log's path is added. The scanner must write SARIF 2.1.0 on its standard output, and its image needs `sh` and `timeout`. The [scanner contract](https://github.com/Depthmark/ci-logbook/blob/main/spec/scanner-v1.md) says the rest.
+Leave `template` out and set `name`, `version`, `image` with its digest, and `command`, to which the log's path is added. The scanner must write SARIF 2.1.0 on its standard output, and its image needs `sh` and `timeout`. Turn off its ignore comments in `command`: the chart does not know them. The [scanner contract](https://github.com/Depthmark/ci-logbook/blob/main/spec/scanner-v1.md) says the rest.
 
 ## Keep the logs in the pod {#keep-the-logs-in-the-pod}
 

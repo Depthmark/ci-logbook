@@ -59,6 +59,7 @@ helm install ci-logbook oci://ghcr.io/depthmark/charts/ci-logbook -n ci-logbook 
 | resources.limits.memory | string | `"128Mi"` |  |
 | resources.requests.cpu | string | `"10m"` |  |
 | resources.requests.memory | string | `"32Mi"` |  |
+| scanHonorIgnoreComments | bool | `false` | Let a comment such as `gitleaks:allow` hide a secret from the scanner `template`s. Any job can print one, so leave it off unless you trust every job |
 | scanTimeoutSeconds | int | `600` | Seconds the scanners get for one log, all together. A log that needs longer is stored, and reported as not scanned |
 | scanners | list | `[]` | Secret scanners that read each stored log, each in a container of its own. An entry is `template: betterleaks`, `gitleaks`, `kingfisher` or `trufflehog`, or your own `name`, `version`, `image` with its digest, `command` and `okExitCodes`. `resources` replaces the defaults: a limit of 1 CPU and 1Gi |
 | securityContext.allowPrivilegeEscalation | bool | `false` |  |

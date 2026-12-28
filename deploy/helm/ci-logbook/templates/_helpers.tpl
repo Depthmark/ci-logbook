@@ -116,6 +116,9 @@ api://AzureADTokenExchange
 {{- end -}}
 {{- end -}}
 {{- $scanner = merge $scanner (dict "name" $s.template) (get $templates $s.template) -}}
+{{- if not $.Values.scanHonorIgnoreComments -}}
+{{- $_ := set $scanner "command" (concat $scanner.command $scanner.noIgnoreComments) -}}
+{{- end -}}
 {{- else -}}
 {{- range list "name" "version" "image" "command" -}}
 {{- if not (get $s .) -}}
