@@ -54,3 +54,28 @@ jobs:
       id-token: write          # Keyless Cosign signing identity
       attestations: write      # Required by the called workflow even when attest is false
       artifact-metadata: write # Required by the called workflow even when attest is false
+
+  # depthmark.io shows each project's latest release, read when it builds. It is
+  # another repository, which github.token cannot reach: its trust policy,
+  # .github/sts/depthmark-release-bot/deploy-site.sts.yaml, allows this token.
+  landing-page:
+    name: Landing page
+    needs: [helm]
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    permissions:
+      id-token: write          # Prove this workflow's identity to github-sts
+    steps:
+      - uses: Depthmark/github-sts-action@8a97d6b3deafd4599c79b84f339dcd874e0c0548 # v0.4.1
+        id: sts
+        with:
+          sts-url: https://github-sts.adelisle.com
+          audience: github-sts
+          scope: Depthmark/depthmark.github.io
+          identity: deploy-site
+          app: depthmark-release-bot
+
+      - name: Deploy the landing page
+        env:
+          GH_TOKEN: ${{ steps.sts.outputs.token }}
+        run: gh workflow run deploy.yml --repo Depthmark/depthmark.github.io --ref main
