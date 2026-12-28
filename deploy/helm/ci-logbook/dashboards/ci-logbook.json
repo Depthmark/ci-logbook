@@ -1,0 +1,1128 @@
+{
+  "uid": "ci-logbook",
+  "title": "CI Logbook overview",
+  "description": "Does logbook keep up, which stage is slow, and which jobs have no log. Read from its logs in Loki.",
+  "tags": [
+    "ci-logbook"
+  ],
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "1m",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "hide": 0,
+        "skipUrlSync": false,
+        "name": "loki",
+        "label": "Loki",
+        "type": "datasource",
+        "query": "loki",
+        "refresh": 1
+      },
+      {
+        "hide": 0,
+        "skipUrlSync": false,
+        "name": "namespace",
+        "label": "Namespace",
+        "type": "query",
+        "datasource": {
+          "type": "loki",
+          "uid": "${loki}"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "query": {
+          "refId": "namespace",
+          "type": 1,
+          "label": "namespace",
+          "stream": "{container=\"logbook\"}"
+        }
+      },
+      {
+        "hide": 0,
+        "skipUrlSync": false,
+        "name": "slower_than",
+        "label": "Slower than",
+        "type": "custom",
+        "query": "10 s : 10000, 1 min : 60000, 5 min : 300000, 15 min : 900000",
+        "current": {
+          "text": "1 min",
+          "value": "60000"
+        },
+        "options": [
+          {
+            "text": "10 s",
+            "value": "10000",
+            "selected": false
+          },
+          {
+            "text": "1 min",
+            "value": "60000",
+            "selected": true
+          },
+          {
+            "text": "5 min",
+            "value": "300000",
+            "selected": false
+          },
+          {
+            "text": "15 min",
+            "value": "900000",
+            "selected": false
+          }
+        ]
+      },
+      {
+        "hide": 0,
+        "skipUrlSync": false,
+        "name": "trace_id",
+        "label": "Trace ID",
+        "type": "textbox",
+        "query": ""
+      }
+    ]
+  },
+  "annotations": {
+    "list": [
+      {
+        "name": "GitHub pauses",
+        "datasource": {
+          "type": "loki",
+          "uid": "${loki}"
+        },
+        "enable": true,
+        "iconColor": "red",
+        "expr": "{namespace=\"$namespace\", container=\"logbook\"} |= `\"msg\":\"GitHub paused the installation\"` | json reason, until",
+        "titleFormat": "GitHub paused logbook",
+        "textFormat": "{{reason}}, until {{until}}"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Jobs finished",
+      "description": "Jobs whose log was to be stored, and that ended, stored or not. It is 0 when Loki has no line from logbook too.",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "editorMode": "code",
+          "expr": "sum(count_over_time({namespace=\"$namespace\", container=\"logbook\"} |= `\"msg\":\"job finished\"` [$__range])) or vector(0)",
+          "queryType": "instant"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Jobs with no log",
+      "description": "No log was stored, or the queue was full. The table below lists them.",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "editorMode": "code",
+          "expr": "sum(count_over_time({namespace=\"$namespace\", container=\"logbook\"} |~ `\"msg\":\"(job finished|capture not queued)\"` | json msg, mode, result, code | ((msg=\"capture not queued\" and mode=\"raw\") or (msg=\"job finished\" and result!~\"stored|already_stored\")) [$__range])) or vector(0)",
+          "queryType": "instant"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Logs not fully scanned",
+      "description": "A scanner failed or took too long. The log is stored. It stays 0 when no scanner is set up.",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "editorMode": "code",
+          "expr": "sum(count_over_time({namespace=\"$namespace\", container=\"logbook\"} |= `\"msg\":\"job finished\"` | json scan_status | scan_status=~\"failed|timeout\" [$__range])) or vector(0)",
+          "queryType": "instant"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Jobs with a possible secret",
+      "description": "A scanner found one in the job's log. A job delivered twice counts twice.",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "editorMode": "code",
+          "expr": "sum(count_over_time({namespace=\"$namespace\", container=\"logbook\"} |= `\"msg\":\"secret found in a job log\"` [$__range])) or vector(0)",
+          "queryType": "instant"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Is logbook keeping up?",
+      "description": "Jobs per minute. When fewer finish than arrive, jobs wait. A red line marks a pause that GitHub asked for: then the limit is GitHub's, not the scanner's.",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate({namespace=\"$namespace\", container=\"logbook\"} |= `\"msg\":\"capture decided\"` | json mode | mode=\"raw\" [$__auto])) * 60",
+          "legendFormat": "Arrived",
+          "queryType": "range"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate({namespace=\"$namespace\", container=\"logbook\"} |= `\"msg\":\"job finished\"` [$__auto])) * 60",
+          "legendFormat": "Finished",
+          "queryType": "range"
+        }
+      ],
+      "interval": "1m",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Arrived"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#338ced"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Finished"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#e76624"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Where do jobs spend their time?",
+      "description": "95 of 100 jobs took less than this, in each stage. The highest line is the stage to fix.",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "editorMode": "code",
+          "expr": "quantile_over_time(0.95, {namespace=\"$namespace\", container=\"logbook\"} |= `\"msg\":\"job finished\"` | json queued_ms | queued_ms!=\"\" | unwrap queued_ms | __error__=\"\" [$__auto]) by ()",
+          "legendFormat": "Queued",
+          "queryType": "range"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "editorMode": "code",
+          "expr": "quantile_over_time(0.95, {namespace=\"$namespace\", container=\"logbook\"} |= `\"msg\":\"job finished\"` | json captured_ms | captured_ms!=\"\" | unwrap captured_ms | __error__=\"\" [$__auto]) by ()",
+          "legendFormat": "Storing",
+          "queryType": "range"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "editorMode": "code",
+          "expr": "quantile_over_time(0.95, {namespace=\"$namespace\", container=\"logbook\"} |= `\"msg\":\"job finished\"` | json scan_wait_ms | scan_wait_ms!=\"\" | unwrap scan_wait_ms | __error__=\"\" [$__auto]) by ()",
+          "legendFormat": "Scan wait",
+          "queryType": "range"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "editorMode": "code",
+          "expr": "quantile_over_time(0.95, {namespace=\"$namespace\", container=\"logbook\"} |= `\"msg\":\"job finished\"` | json scanned_ms | scanned_ms!=\"\" | unwrap scanned_ms | __error__=\"\" [$__auto]) by ()",
+          "legendFormat": "Scanning",
+          "queryType": "range"
+        }
+      ],
+      "interval": "1m",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Queued"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#338ced"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Storing"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#e76624"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Scan wait"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#00a888"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Scanning"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d28e05"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Jobs with no log",
+      "description": "The newest 500. GitHub does not retry a delivery: to try again, redeliver its delivery ID from the App's Advanced page, within 3 days.",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 24,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "editorMode": "code",
+          "expr": "{namespace=\"$namespace\", container=\"logbook\"} |~ `\"msg\":\"(job finished|capture not queued)\"` | json msg, mode, result, code, attempts, repo_id, run_id, job_id, delivery_id, trace_id | ((msg=\"capture not queued\" and mode=\"raw\") or (msg=\"job finished\" and result!~\"stored|already_stored\")) | label_format result=`{{ or .result .code }}`",
+          "queryType": "range",
+          "maxLines": 500
+        }
+      ],
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "labels",
+            "format": "json",
+            "replace": true,
+            "keepTime": true,
+            "jsonPaths": [
+              {
+                "path": "result",
+                "alias": "Result"
+              },
+              {
+                "path": "attempts",
+                "alias": "Attempts"
+              },
+              {
+                "path": "repo_id",
+                "alias": "Repository ID"
+              },
+              {
+                "path": "run_id",
+                "alias": "Run ID"
+              },
+              {
+                "path": "job_id",
+                "alias": "Job ID"
+              },
+              {
+                "path": "delivery_id",
+                "alias": "Delivery ID"
+              },
+              {
+                "path": "trace_id",
+                "alias": "Trace ID"
+              }
+            ]
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Trace ID"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 310
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Show this job's lines",
+                    "url": "/d/ci-logbook?${__url_time_range}&var-namespace=${namespace}&var-trace_id=${__value.raw}&viewPanel=panel-10"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Delivery ID"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 310
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "Time",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "Slowest jobs",
+      "description": "Jobs that took longer than the setting at the top, from delivery to last scan. The newest 500, slowest first.",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "editorMode": "code",
+          "expr": "{namespace=\"$namespace\", container=\"logbook\"} |= `\"msg\":\"job finished\"` | json queued_ms, captured_ms, scan_wait_ms, scanned_ms | label_format total=`{{ add (int .queued_ms) (int .captured_ms) (int .scan_wait_ms) (int .scanned_ms) }}` | total > $slower_than",
+          "queryType": "range",
+          "maxLines": 500
+        }
+      ],
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "Line",
+            "format": "json",
+            "replace": true,
+            "keepTime": true,
+            "jsonPaths": [
+              {
+                "path": "result",
+                "alias": "Result"
+              },
+              {
+                "path": "queued_ms",
+                "alias": "Queued"
+              },
+              {
+                "path": "captured_ms",
+                "alias": "Storing"
+              },
+              {
+                "path": "scan_wait_ms",
+                "alias": "Scan wait"
+              },
+              {
+                "path": "scanned_ms",
+                "alias": "Scanning"
+              },
+              {
+                "path": "content_bytes",
+                "alias": "Log size"
+              },
+              {
+                "path": "repo_id",
+                "alias": "Repository ID"
+              },
+              {
+                "path": "trace_id",
+                "alias": "Trace ID"
+              }
+            ]
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "reduceRow",
+            "alias": "Total",
+            "reduce": {
+              "reducer": "sum",
+              "include": [
+                "Queued",
+                "Storing",
+                "Scan wait",
+                "Scanning"
+              ]
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "Time": 0,
+              "Total": 1,
+              "Queued": 2,
+              "Storing": 3,
+              "Scan wait": 4,
+              "Scanning": 5,
+              "Log size": 6,
+              "Result": 7,
+              "Repository ID": 8,
+              "Trace ID": 9
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Trace ID"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 310
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Show this job's lines",
+                    "url": "/d/ci-logbook?${__url_time_range}&var-namespace=${namespace}&var-trace_id=${__value.raw}&viewPanel=panel-10"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "Total|Queued|Storing|Scan wait|Scanning"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              },
+              {
+                "id": "custom.width",
+                "value": 125
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Log size"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.width",
+                "value": 125
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Repository ID"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "Total",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Possible secrets",
+      "description": "The newest 500. No line of logbook holds the secret itself: open the job on GitHub, or its stored log.",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 24,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "editorMode": "code",
+          "expr": "{namespace=\"$namespace\", container=\"logbook\"} |= `\"msg\":\"secret found in a job log\"`",
+          "queryType": "range",
+          "maxLines": 500
+        }
+      ],
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "Line",
+            "format": "json",
+            "replace": true,
+            "keepTime": true,
+            "jsonPaths": [
+              {
+                "path": "owner",
+                "alias": "Owner"
+              },
+              {
+                "path": "repo",
+                "alias": "Repository"
+              },
+              {
+                "path": "job_name",
+                "alias": "Job"
+              },
+              {
+                "path": "job_url",
+                "alias": "Address"
+              },
+              {
+                "path": "visibility",
+                "alias": "Visibility"
+              },
+              {
+                "path": "count",
+                "alias": "Findings"
+              },
+              {
+                "path": "trace_id",
+                "alias": "Trace ID"
+              }
+            ]
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Trace ID"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 310
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Show this job's lines",
+                    "url": "/d/ci-logbook?${__url_time_range}&var-namespace=${namespace}&var-trace_id=${__value.raw}&viewPanel=panel-10"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Address"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Job"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open the job on GitHub",
+                    "url": "${__data.fields.Address}",
+                    "targetBlank": true
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "Time",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "type": "logs",
+      "title": "One job, line by line: click a trace ID above",
+      "description": "Click a trace ID in a table, or paste one at the top. GitHub shows it in the answer to the job's delivery.",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 37,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "editorMode": "code",
+          "expr": "{namespace=\"$namespace\", container=\"logbook\"} |= `$trace_id` | json trace_id | trace_id!=\"\" | trace_id=`$trace_id`",
+          "queryType": "range"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "sortOrder": "Ascending",
+        "wrapLogMessage": true,
+        "enableLogDetails": true,
+        "dedupStrategy": "none"
+      }
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+suite: dashboards
+release:
+  name: ci-logbook
+values:
+  - ../ci/app-key-values.yaml
+templates: [dashboards.yaml]
+tests:
+  - it: creates no dashboard by default
+    asserts: [{hasDocuments: {count: 0}}]
+
+  - it: gives Grafana's sidecar the dashboards, as the files are
+    set: {grafanaDashboards.enabled: true}
+    asserts:
+      - equal: {path: 'metadata.labels.grafana_dashboard', value: "1"}
+      - notExists: {path: metadata.annotations}
+      - matchRegex: {path: 'data["ci-logbook.json"]', pattern: '^\{\n  "uid": "ci-logbook",'}
+      # Grafana fills this one: Helm must leave it.
+      - matchRegex: {path: 'data["ci-logbook.json"]', pattern: '\{\{ or \.result \.code \}\}'}
+
+  - it: names the Grafana folder
+    set: {grafanaDashboards: {enabled: true, annotations: {grafana_folder: CI Logbook}}}
+    asserts:
+      - equal: {path: metadata.annotations, value: {grafana_folder: CI Logbook}}
