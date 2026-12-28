@@ -57,6 +57,9 @@ tests:
   - it: needs a command for a scanner of your own
     set: {scanners: [{name: mine, version: "1", image: "example.com/x@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}
     asserts: [{failedTemplate: {errorPattern: 'scanners\[0\].command is required without scanners\[0\].template'}}]
+  - it: refuses the leak rules when no scanner reads them
+    set: {scanLeakRules: true, scanners: [{template: trufflehog}]}
+    asserts: [{failedTemplate: {errorPattern: "scanLeakRules needs the template betterleaks or gitleaks"}}]
   - it: refuses two scanners with one name
     set: {scanners: [{template: gitleaks}, {template: gitleaks}]}
     asserts: [{failedTemplate: {errorPattern: 'scanners\[1\].name "gitleaks" is taken by scanners\[0\]'}}]

@@ -135,7 +135,7 @@ func TestLoad_Scanners(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	got := cfg.Scan.Config()
-	if got.SpoolDir != "/spool" || got.Timeout != 10*time.Minute || len(got.Scanners) != 1 {
+	if got.SpoolDir != "/spool" || got.Timeout != 10*time.Minute || !got.Decode || len(got.Scanners) != 1 {
 		t.Fatalf("got %+v", got)
 	}
 	if want := (scan.Scanner{Name: "gitleaks", Version: "8.30.1", Image: "example.com/gitleaks" + digest, ResultsDir: "/results/gitleaks"}); got.Scanners[0] != want {
@@ -145,6 +145,18 @@ func TestLoad_Scanners(t *testing.T) {
 	if _, err := Load(writeFile(t, "logbook.yaml", scanners("example.com/gitleaks:v8"))); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "scan.scanners[0].image must end with an @sha256: digest") {
 		t.Errorf("image by tag: got %v", err)
 	}
+	if cfg, err := Load(writeFile(t, "logbook.yaml", minimal+"scan: {decode: false}\n")); err != nil || cfg.Scan.Config().Decode {
+		t.Errorf("decode off in the file: got %v", err)
+	}
+	t.Setenv("LOGBOOK_SCAN_DECODE", "false")
+	if cfg, err := Load(writeFile(t, "logbook.yaml", minimal)); err != nil || cfg.Scan.Config().Decode {
+		t.Errorf("decode off in the environment: got %v", err)
+	}
+	t.Setenv("LOGBOOK_SCAN_DECODE", "maybe")
+	if _, err := Load(""); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "LOGBOOK_SCAN_DECODE must be true or false") {
+		t.Errorf("decode that is no boolean: got %v", err)
+	}
+	t.Setenv("LOGBOOK_SCAN_DECODE", "")
 	t.Setenv("LOGBOOK_SCAN_TIMEOUT", "3h")
 	if _, err := Load(writeFile(t, "logbook.yaml", scanners("example.com/gitleaks"+digest))); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "scan.timeout must be between") {
 		t.Errorf("timeout from the environment: got %v", err)

@@ -93,7 +93,7 @@ api://AzureADTokenExchange
 {{- range (include "ci-logbook.scanners" . | fromYaml).scanners -}}
 {{- $scanners = append $scanners (dict "name" .name "version" .version "image" .image "results_dir" (printf "/var/spool/ci-logbook-results/%s" .name)) -}}
 {{- end -}}
-{{- $_ := set $config "scan" (dict "spool_dir" "/var/spool/ci-logbook" "timeout" (printf "%ds" (int .Values.scanTimeoutSeconds)) "scanners" $scanners) -}}
+{{- $_ := set $config "scan" (dict "spool_dir" "/var/spool/ci-logbook" "timeout" (printf "%ds" (int .Values.scanTimeoutSeconds)) "decode" .Values.scanDecode "scanners" $scanners) -}}
 {{- end -}}
 {{- toYaml $config -}}
 {{- end }}
@@ -103,6 +103,7 @@ api://AzureADTokenExchange
 {{- $templates := .Files.Get "files/scanners.yaml" | fromYaml -}}
 {{- $scanners := list -}}
 {{- $names := dict "logbook" "logbook's own container" -}}
+{{- $readsRules := "" -}}
 {{- range $i, $s := .Values.scanners -}}
 {{- $at := printf "scanners[%d]" $i -}}
 {{- $scanner := deepCopy $s -}}
@@ -116,6 +117,9 @@ api://AzureADTokenExchange
 {{- end -}}
 {{- end -}}
 {{- $scanner = merge $scanner (dict "name" $s.template) (get $templates $s.template) -}}
+{{- if not $.Values.scanHonorIgnoreComments -}}
+{{- $_ := set $scanner "command" (concat $scanner.command $scanner.noIgnoreComments) -}}
+{{- end -}}
 {{- else -}}
 {{- range list "name" "version" "image" "command" -}}
 {{- if not (get $s .) -}}
@@ -129,6 +133,10 @@ api://AzureADTokenExchange
 {{- $_ := set $names $scanner.name $at -}}
 {{- $scanner = merge $scanner (dict "okExitCodes" (list 0) "resources" (dict "requests" (dict "cpu" "10m" "memory" "64Mi") "limits" (dict "cpu" "1" "memory" "1Gi"))) -}}
 {{- $scanners = append $scanners $scanner -}}
+{{- $readsRules = or $readsRules $scanner.rulesEnv -}}
+{{- end -}}
+{{- if and .Values.scanLeakRules (not $readsRules) -}}
+{{- fail "scanLeakRules needs the template betterleaks or gitleaks in scanners: no other one reads these rules" -}}
 {{- end -}}
 {{- toYaml (dict "scanners" $scanners) -}}
 {{- end }}

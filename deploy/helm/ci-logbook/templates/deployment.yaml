@@ -57,6 +57,11 @@ spec:
             - name: MEMORY_KIB
               valueFrom:
                 resourceFieldRef: {resource: limits.memory, divisor: 1Ki}
+            {{- if and $.Values.scanLeakRules .rulesEnv }}
+            - name: {{ .rulesEnv }}
+              value: |
+                {{- $.Files.Get "files/leak-rules.toml" | trim | nindent 16 }}
+            {{- end }}
           securityContext:
             {{- toYaml $.Values.securityContext | nindent 12 }}
           resources:

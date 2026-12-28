@@ -23,6 +23,16 @@ How `logbook` has a secret scanner read a job log, and what it keeps of the answ
 
 A scanner must never leave a `.sarif` file for a log it skipped, for its size for example: that log would look clean.
 
+## Decoded text
+
+GitHub masks a secret and its base64 form, not its hex form or its bytes as numbers. Unless `scan.decode` is `false`, `logbook` looks for both in the log, on one line or over several, and writes the text they hold on the last of their lines, in the scanners' copy only:
+
+```text
+2026-12-24T14:36:03.0000000Z 103 104 112 95 … 52 decoded_secret="ghp_…"
+```
+
+It adds and removes no line, so a line number is right in the stored log too. Of a log with over 256 MiB of such text, the rest is not decoded.
+
 ## What `logbook` keeps
 
 | Field | From | When it is missing |
@@ -49,6 +59,7 @@ A scan never delays or undoes the storage of a log. A log that was not scanned i
 scan:
   spool_dir: /var/spool/ci-logbook
   timeout: 10m # the default; from 1s to 1h, for all scanners together
+  decode: true # the default; false passes each log on as it is
   scanners:
     - name: gitleaks
       version: 8.30.1

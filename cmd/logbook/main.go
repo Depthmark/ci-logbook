@@ -234,6 +234,7 @@ func build(ctx context.Context, cfg *config.Settings, logger *slog.Logger) (*ser
 		"queue_capacity", q.Cap(),
 		"storage_fs_dir", cfg.Storage.FS.Dir,
 		"scanners", images,
+		"scan_decode", cfg.Scan.Decode,
 		"check_runs", cfg.Alert.CheckRun.Enabled,
 		"tracing_endpoint", cfg.Tracing.Endpoint,
 	)
