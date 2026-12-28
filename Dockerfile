@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Built on $BUILDPLATFORM and cross-compiled, so Go never runs under emulation.
 # Both images are pinned by index digest; keep the builder's Go at or above go.mod's.
-FROM --platform=$BUILDPLATFORM cgr.dev/chainguard/go:latest@sha256:2ba57c427ac6635ac4f47ac546fd8d9277432bec159a93adce288a594b16269b AS builder
+FROM --platform=$BUILDPLATFORM cgr.dev/chainguard/go:latest@sha256:edc5a63c9c18dea878c3ee341de3b4320d5fd1be5b683a8dffe7e68e22be584a AS builder
 
 WORKDIR /build
 ENV GOMODCACHE=/cache/mod GOCACHE=/cache/build GOTOOLCHAIN=local
@@ -27,7 +27,7 @@ LABEL org.opencontainers.image.title="ci-logbook"
 LABEL org.opencontainers.image.description="Runner-agnostic evidence archive for CI job logs"
 LABEL org.opencontainers.image.licenses="MIT"
 # x-release-please-start-version
-LABEL org.opencontainers.image.version="0.0.0"
+LABEL org.opencontainers.image.version="0.1.0"
 # x-release-please-end
 
 COPY --from=builder /logbook /logbook

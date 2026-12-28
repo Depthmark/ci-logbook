@@ -80,6 +80,9 @@ first="$(pod)"
 expect "runs as user" "$(kubectl -n "$ns" get pod "$first" -o jsonpath='{.status.containerStatuses[0].user.linux.uid}')" 65532
 expect "read-only root" "$(kubectl -n "$ns" get pod "$first" -o jsonpath='{.spec.containers[0].securityContext.readOnlyRootFilesystem}')" true
 
+# A ready pod is not yet a Service that routes to it.
+kubectl -n client exec client -- curl -fsS -o /dev/null --connect-timeout 2 --retry 30 --retry-delay 1 --retry-connrefused "${url%/webhook}/ready" || fail "the Service does not answer"
+
 step "deliveries"
 expect "signed job" "$(post "$tmp/current" workflow_job "$job")" 202
 kubectl -n "$ns" logs "$first" | grep '"job_id":30004' | grep -q arc-raw || fail "no decision logged for the signed job"
