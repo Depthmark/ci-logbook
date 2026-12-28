@@ -1,0 +1,35 @@
+---
+title: Analyseurs de secrets
+description: "Faites lire chaque journal stocké par Betterleaks, Gitleaks, Kingfisher, TruffleHog ou votre propre analyseur."
+translationKey: secret-scanners
+weight: 2
+translationStatus: pending-review
+---
+
+Nommez un ou plusieurs analyseurs. Chacun utilise l'image de son éditeur à côté de logbook, et lit chaque journal une fois stocké :
+
+```yaml
+scanners:
+  - template: betterleaks
+```
+
+Un secret trouvé est une ligne `secret found in a job log`, avec l'analyseur, sa règle et le numéro de ligne, jamais le secret. Un journal qu'un analyseur n'a pas pu lire en entier, ou pas dans le délai `scanTimeoutSeconds`, est une ligne `log not scanned`, et ne compte jamais comme propre.
+
+## Lequel choisir {#which-one}
+
+| Modèle | Trouvés, sur 585 faux secrets | Vrais journaux avec une fausse alerte, sur 65 | Temps pour 100 Mo |
+| --- | --- | --- | --- |
+| `betterleaks` | 91 % | 1 | 3 s |
+| `gitleaks` | 85 % | 5 | 69 s |
+| `trufflehog` | 72 % | 5 | 5 s |
+| `kingfisher` | 70 % | 0 | 11 s |
+
+Mesuré le 2026-12-26 avec 13 sortes de secrets, écrits en clair et en base64 jusqu'à trois fois de suite. Aucun analyseur ne trouve la plupart des mots de passe sans format connu.
+
+## Votre propre analyseur {#your-own-scanner}
+
+Omettez `template` et réglez `name`, `version`, `image` avec son empreinte, et `command`, à laquelle le chemin du journal est ajouté. L'analyseur doit écrire du SARIF 2.1.0 sur sa sortie standard, et son image doit contenir `sh` et `timeout`. Le [contrat des analyseurs](https://github.com/Depthmark/ci-logbook/blob/main/spec/scanner-v1.md) dit le reste.
+
+## Garder les journaux dans le pod {#keep-the-logs-in-the-pod}
+
+Les commandes des modèles n'appellent aucun service externe. Un analyseur partage tout de même le réseau du pod : limitez-le donc avec une politique réseau. Celle du chart, `networkPolicy.enabled`, laisse le port 443 ouvert vers toute adresse. Avec Cilium, écrivez plutôt une politique qui nomme les hôtes.

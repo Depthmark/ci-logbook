@@ -1,0 +1,17 @@
+/* Only what ci-logbook adds, mostly its home page, drawn like the main
+   site's. Colours, type, header and footer come from the shared kit. */
+.lb-home { padding: var(--space-6) var(--gutter); }
+/* This width breaks the headline after its comma in both languages */
+.lb-home h1 { max-width: 880px; margin: 0; }
+.lb-home h1 + p { max-width: 32em; margin: var(--space-4) 0 32px; color: var(--muted); font-size: 19px; line-height: 30px; }
+/* The two links under the introduction. The first one is the button. */
+.lb-home h1 + p + p { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: center; margin: 0; font-weight: 600; line-height: 24px; }
+.lb-home h1 + p + p a { text-decoration: none; }
+.lb-home h1 + p + p a:first-child { padding: 12px 20px; border-radius: var(--radius-sm); background: var(--action); color: var(--on-action) !important; }
+.lb-home ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 56px; max-width: none; margin: var(--space-6) 0 0; list-style: none; }
+.lb-home li { margin: 0; padding: var(--space-3) 0 var(--space-4); border-top: 1px solid var(--border); }
+.lb-home strong { display: block; margin-bottom: var(--space-1); font: 600 18px/26px var(--font-display); }
+@media (min-width: 768px) { .lb-home h1 { font-size: 56px; line-height: 60px; } }
+
+/* The sidebar's arrows are 18px wide; WCAG 2.2 asks for a 24px target. */
+.hextra-sidebar-collapsible-button { display: grid; place-items: center; min-width: 24px; min-height: 24px; }

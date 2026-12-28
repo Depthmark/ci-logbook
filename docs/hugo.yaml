@@ -1,0 +1,75 @@
+baseURL: http://localhost:1313/ci-logbook/
+locale: en-us
+title: ci-logbook
+enableRobotsTXT: true
+
+pluralizeListTitles: false
+
+defaultContentLanguage: en
+defaultContentLanguageInSubdir: false
+
+disablePathToLower: true
+
+module:
+  # The header shows the current release, from release-please's manifest. Declaring
+  # one assets mount replaces the default, so that one is listed too.
+  mounts:
+    - source: assets
+      target: assets
+    - source: ../.release-please-manifest.json
+      target: assets/release.json
+  imports:
+    # Theme, header, footer, fonts, colours and icons shared with the main
+    # Depthmark site.
+    - path: github.com/Depthmark/depthmark.github.io/kit
+    # The kit imports it too. Listed because Hugo reads go.mod only while some
+    # import is a module: with a local kit alone, it would fetch the newest Hextra.
+    - path: github.com/imfing/hextra
+
+# Gives every page the sidebar with all sections, a breadcrumb and next links.
+cascade:
+  type: docs
+
+languages:
+  en:
+    label: English
+    locale: en
+    weight: 1
+    title: ci-logbook
+    contentDir: content/en
+    params:
+      description: Keep the CI job logs you choose, on your own storage. Each one is stored once, and scanned for secrets.
+  fr:
+    label: Français
+    locale: fr
+    weight: 2
+    title: ci-logbook
+    contentDir: content/fr
+    params:
+      description: Gardez les journaux de tâches CI que vous choisissez, sur votre propre stockage. Chacun est stocké une seule fois et analysé pour y trouver des secrets.
+
+markup:
+  goldmark:
+    renderer:
+      unsafe: true
+  highlight:
+    noClasses: false
+
+params:
+  # Names the project in the shared header, which then shows the docs row.
+  project: ci-logbook
+
+  editURL:
+    enable: true
+    base: https://github.com/Depthmark/ci-logbook/edit/main/docs
+
+  search:
+    enable: true
+    type: flexsearch
+    flexsearch:
+      index: content
+      tokenize: forward
+
+  highlight:
+    copy:
+      enable: true
