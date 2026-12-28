@@ -1,0 +1,74 @@
+---
+name: Documentation checks
+
+# Validate documentation on the pull request, not after merge. The deploy
+# workflow builds on push to main, which is too late to catch drift, and a Hugo
+# build alone does not check anchors, translation parity, or writing style.
+#
+# The gates live in the Makefile's docs-check target; this workflow installs the
+# toolchain and calls it, so `make docs-check` locally and this job are the
+# same gate rather than two definitions that drift.
+
+on:
+  pull_request:
+    paths:
+      - docs/**
+      - Makefile
+      - .github/workflows/docs-check.yml
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read pinned Hugo version
+        id: hugo
+        run: |
+          version="$(tr -d '[:space:]' < docs/.hugo-version)"
+          test -n "$version" || { echo "docs/.hugo-version is empty"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install Hugo CLI
+        env:
+          HUGO_VERSION: ${{ steps.hugo.outputs.version }}
+        run: |
+          wget -O "${{ runner.temp }}/hugo.deb" \
+            "https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_extended_${HUGO_VERSION}_linux-amd64.deb"
+          sudo dpkg -i "${{ runner.temp }}/hugo.deb"
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: docs/go.mod
+          cache-dependency-path: docs/go.sum
+
+      # ubuntu-slim carries a minimal toolset and does not ship build-essential,
+      # so make is not guaranteed to be present.
+      - name: Ensure make
+        run: |
+          if ! command -v make >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends make
+          fi
+
+      # GOFLAGS=-mod=readonly stops Go inventing a require entry for a module
+      # docs/go.mod does not pin.
+      - name: Documentation gates
+        env:
+          HUGO_ENVIRONMENT: production
+          HUGO_ENV: production
+          GOFLAGS: -mod=readonly
+        run: make docs-check

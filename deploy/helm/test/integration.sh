@@ -236,18 +236,18 @@ expect "found" "$(found)" "gitleaks:3 gitleaks:5"
 grep '"msg":"log scanned"' "$tmp/lines" | grep '"scanner":"gitleaks"' | grep -q '"version":"8.30.1","image":"ghcr.io/gitleaks/gitleaks@sha256:' || fail "the line does not name the scanner, its version and its digest"
 echo "ok   the line names the scanner, its version and its digest"
 
-step "the volume is read as the README says, and outlives the chart"
+step "the volume is read as the docs say, and outlives the chart"
 key=ops/v1/github.com/1/2/2026/12/run-3.1/job-4/log.raw.gz
 helm uninstall ci-logbook -n "$ns" --wait >/dev/null
-# The README's own pod, writable here so that it can also make a log.
-sed -n '/^   kind: Pod$/,/^   EOF$/p' ci-logbook/README.md | sed -e 's/^   //' -e '/^EOF$/d' -e 's/claimName: ci-logbook-logs/claimName: ci-logbook/' > "$tmp/pod"
+# The docs' own pod, writable here so that it can also make a log.
+sed -n '/^   kind: Pod$/,/^   EOF$/p' ../../docs/content/en/operations/read-a-stored-log.md | sed -e 's/^   //' -e '/^EOF$/d' -e 's/claimName: ci-logbook-logs/claimName: ci-logbook/' > "$tmp/pod"
 { echo 'apiVersion: v1'; sed -e 's/readOnly: true}\]/readOnly: false}]/' "$tmp/pod"; } | kubectl -n "$ns" apply -f - >/dev/null
-kubectl -n "$ns" wait --for=condition=Ready pod/read-logs --timeout=120s >/dev/null || fail "the README's pod did not start"
+kubectl -n "$ns" wait --for=condition=Ready pod/read-logs --timeout=120s >/dev/null || fail "the docs' pod did not start"
 expect "logbook's folder is still there" "$(kubectl -n "$ns" exec read-logs -- sh -c 'cd /logs/.tmp && echo yes')" yes
 kubectl -n "$ns" exec read-logs -- sh -c 'mkdir -p "/logs/${1%/*}" && echo hello | gzip > "/logs/$1"' sh "$key"
 kubectl -n "$ns" delete pod read-logs --now >/dev/null
 { echo 'apiVersion: v1'; cat "$tmp/pod"; } | kubectl -n "$ns" apply -f - >/dev/null
-kubectl -n "$ns" wait --for=condition=Ready pod/read-logs --timeout=120s >/dev/null || fail "the README's pod did not start"
+kubectl -n "$ns" wait --for=condition=Ready pod/read-logs --timeout=120s >/dev/null || fail "the docs' pod did not start"
 expect "a stored log" "$(kubectl -n "$ns" exec read-logs -- gunzip -c "/logs/$key")" hello
 
 printf '\nAll checks passed.\n'

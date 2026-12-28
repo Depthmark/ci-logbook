@@ -1,0 +1,5 @@
+{{ define "main" }}
+  {{- /* Hidden from md up, but the header's menu button opens it on a phone. */ -}}
+  {{ partial "sidebar.html" (dict "context" . "disableSidebar" true) }}
+  <main id="content" class="content lb-home">{{ .Content }}</main>
+{{ end }}
