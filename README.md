@@ -25,6 +25,8 @@ Install it with the [Helm chart](deploy/helm/ci-logbook/README.md), which has th
 | `logbook_scans_total{scanner,status}` | Scans, by status: `ok`, `failed` or `timeout` |
 | `logbook_check_runs_total{result}` | Check runs `written` or `failed` |
 
+[More metrics](deploy/helm/ci-logbook/README.md#see-whether-the-scanners-keep-up) say whether the scanners keep up, and why a log was not scanned.
+
 The check run takes a token of its own, for `checks: write` on the job's repository only:
 
 - With `token.source: app`, add Checks (write) to the App, and have each organization approve it.
@@ -49,6 +51,8 @@ In Loki, with `logbook` in the namespace `ci-logbook`:
 | One job, from the answer GitHub shows for its delivery | `{namespace="ci-logbook"} \| json \| trace_id="<trace_id>"` |
 | Jobs that waited over a minute for a scan | `{namespace="ci-logbook"} \| json \| msg="job finished" \| scan_wait_ms > 60000` |
 | Jobs with no stored log | `{namespace="ci-logbook"} \| json \| msg="job finished" \| result!~"stored\|already_stored"` |
+
+Metrics say that a stage is slow, and a trace says why for one job. Set `tracing.endpoint` to an OTLP over HTTP address, such as `http://tempo.monitoring:4318`, and each job to store becomes one trace, whose ID is its `trace_id`. Its spans are the queue, each attempt with its GitHub calls and its download, the wait for a scan, each scanner and the check run. With many jobs, `tracing.sample_ratio: 0.1` traces one in ten. No job waits for the collector.
 
 GitHub does not retry a delivery. To get the log of a `stopped` job, redeliver its `delivery_id` from the App's Advanced page.
 

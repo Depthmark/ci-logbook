@@ -1,21 +1,24 @@
 package token
 
 import (
-	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	ghkit "github.com/depthmark/go-ghkit"
+	"github.com/google/go-github/v93/github"
 )
 
 const (
@@ -25,11 +28,12 @@ const (
 	// maxResponseBytes caps a github-sts answer: a token and its grant fit
 	// in a few KB.
 	maxResponseBytes = 64 << 10
-	// maxSubjectTokenBytes caps the projected token file: a Kubernetes
-	// service-account JWT is under 2 KB.
-	maxSubjectTokenBytes = 16 << 10
 	// maxRetryAfter caps a Retry-After github-sts sends, as it caps its own.
 	maxRetryAfter = time.Hour
+	// revokeTimeout bounds one revocation.
+	revokeTimeout = 5 * time.Second
+	// codeReplay is github-sts's code for a ServiceAccount token it has seen.
+	codeReplay = "replay_detected"
 )
 
 var (
@@ -59,6 +63,8 @@ func (e *STSError) Error() string {
 	fmt.Fprintf(&b, "github-sts refused the exchange: %d", e.StatusCode)
 	if e.Code != "" {
 		b.WriteString(" " + e.Code)
+	} else {
+		b.WriteString(" without an error code, so a proxy or a network policy may have answered in its place")
 	}
 	if e.TraceID != "" {
 		b.WriteString(" (trace_id " + e.TraceID + ")")
@@ -80,9 +86,9 @@ type STSConfig struct {
 	Permission Permission
 	// App names github-sts's App; empty for its only one.
 	App string
-	// TokenFile holds the projected service-account token logbook presents.
-	// It is read on each exchange, since Kubernetes rotates it.
-	TokenFile string
+	// Subjects holds the ServiceAccount tokens logbook shows github-sts. The
+	// sources of one pod must share it.
+	Subjects *SubjectTokens
 	// APIURL is the GitHub API the tokens are for, the only host
 	// Transport sends one to.
 	APIURL string
@@ -94,20 +100,24 @@ type STSConfig struct {
 	Base http.RoundTripper
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
+	// Logger gets a line for each token revoked.
+	Logger *slog.Logger
 }
 
 // STSSource gets tokens from github-sts, one per repository, and caches each
-// until 10 minutes before it expires. Concurrent callers for one repository
-// share one exchange. It is safe for concurrent use.
+// until 10 minutes before it expires. It revokes a token a minute after its
+// last use. Concurrent callers for one repository share one exchange. It is
+// safe for concurrent use; Close ends it.
 type STSSource struct {
 	exchangeURL *url.URL
 	identity    string
 	permission  Permission
 	app         string
-	tokenFile   string
+	subjects    *SubjectTokens
 	api         *url.URL
 	client      *http.Client
 	base        http.RoundTripper
+	logger      *slog.Logger
 	cache       *cache
 }
 
@@ -115,8 +125,8 @@ var _ Source = (*STSSource)(nil)
 
 // NewSTSSource returns the STSSource cfg describes. It refuses, with
 // ErrInvalidConfig, a URL that is not https or loopback http, an identity
-// outside ^[A-Za-z0-9._-]{1,100}$, an empty token file and a client without
-// a Timeout. It contacts nothing.
+// outside ^[A-Za-z0-9._-]{1,100}$, no subject tokens, no logger and a client
+// without a Timeout. It contacts nothing.
 func NewSTSSource(cfg STSConfig) (*STSSource, error) {
 	stsURL, err := parseServiceURL(cfg.URL)
 	if err != nil {
@@ -131,8 +141,10 @@ func NewSTSSource(cfg STSConfig) (*STSSource, error) {
 		return nil, fmt.Errorf("%w: identity must match %s (got %q)", ErrInvalidConfig, identityPattern, cfg.Identity)
 	case cfg.App != "" && !identityPattern.MatchString(cfg.App):
 		return nil, fmt.Errorf("%w: app must match %s (got %q)", ErrInvalidConfig, identityPattern, cfg.App)
-	case cfg.TokenFile == "":
-		return nil, fmt.Errorf("%w: token file is required", ErrInvalidConfig)
+	case cfg.Subjects == nil:
+		return nil, fmt.Errorf("%w: the subject tokens are nil", ErrInvalidConfig)
+	case cfg.Logger == nil:
+		return nil, fmt.Errorf("%w: the logger is nil", ErrInvalidConfig)
 	case cfg.Client == nil || cfg.Client.Timeout <= 0:
 		return nil, fmt.Errorf("%w: the github-sts client needs a Timeout", ErrInvalidConfig)
 	}
@@ -152,15 +164,16 @@ func NewSTSSource(cfg STSConfig) (*STSSource, error) {
 		identity:    cfg.Identity,
 		permission:  cfg.Permission,
 		app:         cfg.App,
-		tokenFile:   cfg.TokenFile,
+		subjects:    cfg.Subjects,
 		api:         api,
 		client:      &client,
 		base:        cfg.Base,
+		logger:      cfg.Logger,
 	}
 	if s.base == nil {
 		s.base = http.DefaultTransport
 	}
-	s.cache = newCache(now, s.exchange)
+	s.cache = newCache(now, s.exchange, s.revoke, s.subjects.left)
 	return s, nil
 }
 
@@ -206,6 +219,9 @@ func (s *STSSource) Transport(target Target) (http.RoundTripper, error) {
 	return &stsTransport{source: s, scope: target.scope()}, nil
 }
 
+// Close implements Source: it revokes the tokens in the cache.
+func (s *STSSource) Close(ctx context.Context) { s.cache.close(ctx) }
+
 type exchangeResponse struct {
 	Token       string            `json:"token"`
 	ExpiresIn   *int64            `json:"expires_in"`
@@ -218,12 +234,31 @@ type exchangeError struct {
 	TraceID string `json:"trace_id"`
 }
 
-// exchange asks github-sts for a token for scope, owner/repo.
+// exchange asks github-sts for a token for scope, owner/repo, with a
+// ServiceAccount token it has not seen.
 func (s *STSSource) exchange(ctx context.Context, scope string) (ghkit.Token, error) {
-	subject, err := s.subjectToken()
-	if err != nil {
-		return ghkit.Token{}, err
+	for {
+		subject, err := s.subjects.take()
+		if err != nil {
+			return ghkit.Token{}, err
+		}
+		tok, err := s.exchangeOnce(ctx, scope, subject)
+		refused, ok := errors.AsType[*STSError](err)
+		switch {
+		case ok && refused.Code == codeReplay:
+			// Shown before logbook restarted. take returns another one, or
+			// the error that ends this.
+			continue
+		case err != nil && (!ok || refused.Code == "" || refused.StatusCode >= http.StatusInternalServerError):
+			// github-sts did not see it, or keeps no record of it after a
+			// 5xx. Should it have one, the next exchange passes it over.
+			s.subjects.giveBack(subject)
+		}
+		return tok, err
 	}
+}
+
+func (s *STSSource) exchangeOnce(ctx context.Context, scope, subject string) (ghkit.Token, error) {
 	u := *s.exchangeURL
 	q := url.Values{"scope": {scope}, "identity": {s.identity}, "permission": {s.permission.String()}}
 	if s.app != "" {
@@ -263,37 +298,39 @@ func (s *STSSource) exchange(ctx context.Context, scope string) (ghkit.Token, er
 	case !strings.EqualFold(out.Scope, scope):
 		return ghkit.Token{}, fmt.Errorf("%w: github-sts answered for another repository", ErrUnexpectedResponse)
 	}
+	tok := ghkit.Token{Value: out.Token, Permissions: out.Permissions, Repositories: []string{scope}}
 	if err := s.permission.checkGrant(out.Permissions); err != nil {
-		// Out of task 0002's scope to revoke: the token expires within an
-		// hour, and it never leaves this function.
+		s.revoke(ctx, scope, tok)
 		return ghkit.Token{}, fmt.Errorf("github-sts token for %s: %w", scope, err)
 	}
-	tok := ghkit.Token{Value: out.Token, Permissions: out.Permissions, Repositories: []string{scope}}
 	if out.ExpiresIn != nil && *out.ExpiresIn > 0 {
 		tok.ExpiresAt = s.cache.now().Add(time.Duration(*out.ExpiresIn) * time.Second)
 	}
 	return tok, nil
 }
 
-// subjectToken reads the projected token logbook presents to github-sts.
-func (s *STSSource) subjectToken() (string, error) {
-	f, err := os.Open(s.tokenFile)
+// revoke ends tok, for scope, at GitHub. A failure changes nothing but the
+// log: the token then ends by itself, an hour after github-sts issued it.
+func (s *STSSource) revoke(ctx context.Context, scope string, tok ghkit.Token) {
+	ctx, cancel := context.WithTimeout(ctx, revokeTimeout)
+	defer cancel()
+	// GitHub's audit log names a token by this hash.
+	sum := sha256.Sum256([]byte(tok.Value))
+	log := s.logger.With("repository", scope, "hashed_token", base64.StdEncoding.EncodeToString(sum[:]))
+	base := strings.TrimSuffix(s.api.String(), "/") + "/"
+	client, err := github.NewClient(github.WithTransport(s.base), github.WithAuthToken(tok.Value), github.WithURLs(&base, &base))
+	if err == nil {
+		var resp *github.Response
+		// A 401 is a token that has ended already.
+		if resp, err = client.Apps.RevokeInstallationToken(ctx); resp != nil && resp.StatusCode == http.StatusUnauthorized {
+			err = nil
+		}
+	}
 	if err != nil {
-		return "", fmt.Errorf("reading the github-sts subject token: %w", err)
+		log.Warn("installation token not revoked", "error", err)
+		return
 	}
-	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, maxSubjectTokenBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("reading the github-sts subject token: %w", err)
-	}
-	data = bytes.TrimSpace(data)
-	switch {
-	case len(data) > maxSubjectTokenBytes:
-		return "", fmt.Errorf("%w: the subject token file %s is over %d bytes", ErrInvalidConfig, s.tokenFile, maxSubjectTokenBytes)
-	case len(data) == 0:
-		return "", fmt.Errorf("%w: the subject token file %s is empty", ErrInvalidConfig, s.tokenFile)
-	}
-	return string(data), nil
+	log.Info("installation token revoked")
 }
 
 // refusal builds the error of an answer other than 200, keeping only the

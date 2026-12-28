@@ -20,7 +20,7 @@ func writeFile(t *testing.T, name, content string) string {
 	return path
 }
 
-const minimal = "webhook:\n  secret_file: /run/secrets/webhook\npolicy:\n  file: /etc/logbook/policy.yaml\ntoken:\n  source: sts\n  sts:\n    url: https://sts.example.com\n    identity: capture\n    token_file: /var/run/secrets/tokens/sts\nstorage:\n  fs:\n    dir: /var/lib/ci-logbook\n"
+const minimal = "webhook:\n  secret_file: /run/secrets/webhook\npolicy:\n  file: /etc/logbook/policy.yaml\ntoken:\n  source: sts\n  sts:\n    url: https://sts.example.com\n    identity: capture\n    token_dir: /var/run/secrets/tokens\nstorage:\n  fs:\n    dir: /var/lib/ci-logbook\n"
 
 func TestLoad_DefaultsFileThenEnvironment(t *testing.T) {
 	path := writeFile(t, "logbook.yaml", minimal+`server:
@@ -188,6 +188,37 @@ func TestLoad_AlertsAndMetrics(t *testing.T) {
 				t.Fatalf("got %+v, %v, want check runs on as alert", cfg, err)
 			case tt.want != "" && (!errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), tt.want)):
 				t.Fatalf("got %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoad_Tracing(t *testing.T) {
+	cfg, err := Load(writeFile(t, "logbook.yaml", minimal))
+	if err != nil || cfg.Tracing.Endpoint != "" || cfg.Tracing.SampleRatio != 1 {
+		t.Fatalf("defaults: got %+v, %v, want no collector and every job", cfg, err)
+	}
+	t.Setenv("LOGBOOK_TRACING_ENDPOINT", "http://tempo.monitoring:4318")
+	t.Setenv("LOGBOOK_TRACING_SAMPLE_RATIO", "0.1")
+	if cfg, err = Load(writeFile(t, "logbook.yaml", minimal)); err != nil || cfg.Tracing.Endpoint != "http://tempo.monitoring:4318" || cfg.Tracing.SampleRatio != 0.1 {
+		t.Fatalf("got %+v, %v, want the environment's", cfg, err)
+	}
+	for name, env := range map[string][2]string{
+		"no scheme":           {"tempo.monitoring:4318", "1"},
+		"gRPC":                {"grpc://tempo.monitoring:4317", "1"},
+		"no host":             {"http://", "1"},
+		"a password":          {"https://user:hunter2@tempo.example.com", "1"},
+		"a query":             {"https://tempo.example.com/?key=hunter2", "1"},
+		"no job":              {"", "0"},
+		"more than every job": {"", "1.5"},
+		"not a number":        {"", "NaN"},
+		"a word":              {"", "all"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("LOGBOOK_TRACING_ENDPOINT", env[0])
+			t.Setenv("LOGBOOK_TRACING_SAMPLE_RATIO", env[1])
+			if _, err := Load(writeFile(t, "logbook.yaml", minimal)); !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "hunter2") {
+				t.Errorf("got %v, want ErrInvalid, and no password", err)
 			}
 		})
 	}

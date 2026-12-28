@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
 	"github.com/depthmark/ci-logbook/internal/queue"
 	"github.com/depthmark/ci-logbook/internal/scan"
 	sinkfs "github.com/depthmark/ci-logbook/internal/sink/fs"
@@ -178,6 +180,7 @@ type fixture struct {
 	worker *Worker
 	queue  *queue.Memory
 	logs   *logBuffer
+	spans  *tracetest.InMemoryExporter
 	dir    string
 }
 
@@ -194,10 +197,13 @@ func newFixture(t *testing.T, api, logHost http.RoundTripper) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tracer, spans := telemetrytest.NewTracer(t)
+	f.spans = spans
 	f.worker, err = New(Config{
 		Queue: f.queue, Tokens: tokens{api}, Sink: store, Scans: fakeScans(nil), Alerts: noAlert{},
 		APIURL: "https://api.github.com", StopTimeout: 10 * time.Second,
 		Logger:       slog.New(slog.NewJSONHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Tracer:       tracer,
 		LogTransport: logHost,
 	})
 	if err != nil {
@@ -206,7 +212,9 @@ func newFixture(t *testing.T, api, logHost http.RoundTripper) *fixture {
 	t.Cleanup(func() {
 		logs := f.logs.String()
 		telemetrytest.CheckLines(t, logs)
-		for _, secret := range []string{"ghs_test", "do-not-log-me", "Current runner version"} {
+		secrets := []string{"ghs_test", "do-not-log-me", "Current runner version"}
+		telemetrytest.CheckSpans(t, f.spans.GetSpans(), secrets...)
+		for _, secret := range secrets {
 			if strings.Contains(logs, secret) {
 				t.Errorf("the log lines hold %q", secret)
 			}

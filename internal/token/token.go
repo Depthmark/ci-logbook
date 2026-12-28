@@ -95,12 +95,15 @@ func (t Target) validate() error {
 // Source gets installation tokens for jobs.
 type Source interface {
 	// Token returns a token that has the Source's Permission on target's
-	// repository.
+	// repository. STSSource revokes it a minute after it last handed it out.
 	Token(ctx context.Context, target Target) (ghkit.Token, error)
 	// Transport returns an http.RoundTripper that sends each request to the
 	// GitHub API with a token for target, for a go-github client. It sends
 	// the token to the GitHub API host only.
 	Transport(target Target) (http.RoundTripper, error)
+	// Close revokes the tokens the Source revokes and has not yet, until ctx
+	// ends. Nothing may use the Source after it.
+	Close(ctx context.Context)
 }
 
 // checkGrant refuses a grant other than p, with metadata: read allowed beside

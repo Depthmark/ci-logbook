@@ -1,0 +1,16 @@
+suite: monitoring
+release:
+  name: ci-logbook
+values:
+  - ../ci/app-key-values.yaml
+templates: [podmonitor.yaml]
+tests:
+  - it: creates no PodMonitor by default
+    asserts: [{hasDocuments: {count: 0}}]
+
+  - it: has Prometheus read the pod's metrics port
+    set: {monitoring: {enabled: true, labels: {release: prometheus}}}
+    asserts:
+      - equal: {path: metadata.labels.release, value: prometheus}
+      - equal: {path: spec.podMetricsEndpoints, value: [{port: metrics}]}
+      - equal: {path: spec.selector.matchLabels, value: {app.kubernetes.io/name: ci-logbook, app.kubernetes.io/instance: ci-logbook}}

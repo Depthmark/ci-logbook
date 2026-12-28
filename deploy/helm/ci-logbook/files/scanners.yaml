@@ -1,0 +1,20 @@
+# The scanners `scanners[].template` can name: each vendor's own image, by
+# digest, with the command it was tested with. None of these commands calls an
+# outside service. okExitCodes is [0] unless set.
+trufflehog: # AGPL-3.0. Without the last two flags it tests found secrets on outside services, and updates itself
+  version: 3.101.0
+  image: ghcr.io/trufflesecurity/trufflehog@sha256:690ced359cf0dbb746e191ec3e418e0624aeb7af919944128137ce5220e0bdbf
+  command: [trufflehog, filesystem, --sarif, --no-verification, --no-update]
+gitleaks: # MIT
+  version: 8.30.1
+  image: ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+  command: [gitleaks, dir, --report-format, sarif, --report-path, "-", --exit-code, "0", --no-banner, --redact]
+betterleaks: # MIT. The last v1 release: v2 writes no SARIF
+  version: 1.10.1
+  image: ghcr.io/betterleaks/betterleaks@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3
+  command: [betterleaks, dir, --report-format, sarif, --report-path, "-", --exit-code, "0", --no-banner, --redact]
+kingfisher: # Apache-2.0. Exits 200 when it finds a secret. Without the last flag it skips a big log and calls it clean
+  version: 2.25.0
+  image: ghcr.io/mongodb/kingfisher@sha256:0cea4e10983da24c95d44b7091ed0f9429997ddcbeda4939d5c674c6f1fb588b
+  command: [kingfisher, scan, --format, sarif, --no-validate, --no-update-check, --redact, --max-file-size, "0"]
+  okExitCodes: [0, 200]

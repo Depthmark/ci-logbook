@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -56,6 +57,18 @@ type Settings struct {
 	Scan    ScanConfig    `yaml:"scan"`
 	Alert   AlertConfig   `yaml:"alert"`
 	Metrics MetricsConfig `yaml:"metrics"`
+	Tracing TracingConfig `yaml:"tracing"`
+}
+
+// TracingConfig is where the trace of each job goes.
+type TracingConfig struct {
+	// Endpoint is the collector's OTLP over HTTP address, such as
+	// http://tempo.monitoring:4318. Empty, the default, traces nothing. A
+	// header the collector needs goes in OTEL_EXPORTER_OTLP_HEADERS, which
+	// the exporter reads.
+	Endpoint string `yaml:"endpoint"`
+	// SampleRatio is the share of the jobs traced, over 0 and up to 1.
+	SampleRatio float64 `yaml:"sample_ratio"`
 }
 
 // MetricsConfig is the GET /metrics listener, apart from the server's so that
@@ -154,10 +167,12 @@ type KeyVaultConfig struct {
 
 // STSTokenConfig is the github-sts broker.
 type STSTokenConfig struct {
-	URL       string `yaml:"url"`
-	Identity  string `yaml:"identity"`
-	App       string `yaml:"app"`
-	TokenFile string `yaml:"token_file"`
+	URL      string `yaml:"url"`
+	Identity string `yaml:"identity"`
+	App      string `yaml:"app"`
+	// TokenDir is the folder of the ServiceAccount tokens logbook shows
+	// github-sts, one file each. Every one is shown once.
+	TokenDir string `yaml:"token_dir"`
 }
 
 // ServerConfig is the HTTP server.
@@ -215,6 +230,7 @@ func defaults() *Settings {
 		GitHub:  GitHubConfig{APIURL: "https://api.github.com"},
 		Scan:    ScanConfig{Timeout: 10 * time.Minute},
 		Metrics: MetricsConfig{Port: 9090},
+		Tracing: TracingConfig{SampleRatio: 1},
 	}
 }
 
@@ -263,10 +279,11 @@ func applyEnv(cfg *Settings) error {
 		{"LOGBOOK_TOKEN_STS_URL", &cfg.Token.STS.URL},
 		{"LOGBOOK_TOKEN_STS_IDENTITY", &cfg.Token.STS.Identity},
 		{"LOGBOOK_TOKEN_STS_APP", &cfg.Token.STS.App},
-		{"LOGBOOK_TOKEN_STS_TOKEN_FILE", &cfg.Token.STS.TokenFile},
+		{"LOGBOOK_TOKEN_STS_TOKEN_DIR", &cfg.Token.STS.TokenDir},
 		{"LOGBOOK_STORAGE_FS_DIR", &cfg.Storage.FS.Dir},
 		{"LOGBOOK_SCAN_SPOOL_DIR", &cfg.Scan.SpoolDir},
 		{"LOGBOOK_ALERT_CHECK_RUN_STS_IDENTITY", &cfg.Alert.CheckRun.STSIdentity},
+		{"LOGBOOK_TRACING_ENDPOINT", &cfg.Tracing.Endpoint},
 	}
 	for _, s := range strs {
 		if v := os.Getenv(s.name); v != "" {
@@ -300,6 +317,13 @@ func applyEnv(cfg *Settings) error {
 			return fmt.Errorf("%w: LOGBOOK_ALERT_CHECK_RUN_ENABLED must be true or false (got %q)", ErrInvalid, v)
 		}
 		cfg.Alert.CheckRun.Enabled = enabled
+	}
+	if v := os.Getenv("LOGBOOK_TRACING_SAMPLE_RATIO"); v != "" {
+		ratio, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			return fmt.Errorf("%w: LOGBOOK_TRACING_SAMPLE_RATIO must be a number such as 0.1 (got %q)", ErrInvalid, v)
+		}
+		cfg.Tracing.SampleRatio = ratio
 	}
 	if v := os.Getenv("LOGBOOK_WEBHOOK_MAX_BODY_BYTES"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -337,6 +361,22 @@ func envInt(name string, dst *int) error {
 		return fmt.Errorf("%w: %s must be a whole number (got %q)", ErrInvalid, name, v)
 	}
 	*dst = n
+	return nil
+}
+
+func (t TracingConfig) validate() error {
+	// Written so that NaN is refused too.
+	if inRange := t.SampleRatio > 0 && t.SampleRatio <= 1; !inRange {
+		return fmt.Errorf("%w: tracing.sample_ratio must be over 0 and up to 1 (got %v): to trace nothing, leave tracing.endpoint empty", ErrInvalid, t.SampleRatio)
+	}
+	if t.Endpoint == "" {
+		return nil
+	}
+	u, err := url.Parse(t.Endpoint)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		// The address is not repeated: it may hold a password.
+		return fmt.Errorf("%w: tracing.endpoint must be an http or https URL such as http://tempo.monitoring:4318, with no user, query or fragment", ErrInvalid)
+	}
 	return nil
 }
 
@@ -379,6 +419,9 @@ func (s *Settings) Validate() error {
 	if err := s.Token.validate(); err != nil {
 		return err
 	}
+	if err := s.Tracing.validate(); err != nil {
+		return err
+	}
 	if checks := s.Alert.CheckRun; checks.Enabled && s.Token.Source == TokenSourceSTS &&
 		(checks.STSIdentity == "" || checks.STSIdentity == s.Token.STS.Identity) {
 		return invalid("alert.check_run.sts_identity is required with token.source sts, and must differ from token.sts.identity: what reads the logs must not write (got %q)", checks.STSIdentity)
@@ -414,8 +457,8 @@ func (t TokenConfig) validate() error {
 			return invalid("token.sts.url is required")
 		case t.STS.Identity == "":
 			return invalid("token.sts.identity is required: the trust policy github-sts selects")
-		case t.STS.TokenFile == "":
-			return invalid("token.sts.token_file is required: the projected token logbook presents")
+		case t.STS.TokenDir == "":
+			return invalid("token.sts.token_dir is required: the folder of the ServiceAccount tokens logbook shows github-sts")
 		}
 	default:
 		return invalid(`token.source must be "app" or "sts" (got %q)`, t.Source)

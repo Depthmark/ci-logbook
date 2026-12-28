@@ -11,4 +11,13 @@ GitHub must reach POST /webhook on the Service {{ include "ci-logbook.fullname" 
 {{- end }}
 
 Follow the decisions and the stored logs:
-  kubectl -n {{ .Release.Namespace }} logs -f deploy/{{ include "ci-logbook.fullname" . }}
+  kubectl -n {{ .Release.Namespace }} logs -f deploy/{{ include "ci-logbook.fullname" . }} -c logbook
+{{- if .Values.scanners }}
+
+Each stored log is read by {{ len .Values.scanners }} secret scanner(s). Follow what they find:
+  kubectl -n {{ .Release.Namespace }} logs -f deploy/{{ include "ci-logbook.fullname" . }} -c logbook | grep 'secret found'
+{{- if not .Values.networkPolicy.enabled }}
+
+WARNING: networkPolicy.enabled is false. Unless you wrote a policy of your own, nothing but their flags keeps the scanners from sending logs out.
+{{- end }}
+{{- end }}

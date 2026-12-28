@@ -26,3 +26,14 @@ tests:
     asserts:
       - equal: {path: spec.ingress, value: [{ports: [{port: http, protocol: TCP}], from: [{podSelector: {}}]}]}
       - contains: {path: spec.egress, content: {ports: [{port: 8443}]}}
+
+  - it: lets Prometheus in on the metrics port alone
+    template: networkpolicy.yaml
+    set:
+      networkPolicy: {enabled: true, ingressFrom: [{podSelector: {}}], metricsFrom: [{namespaceSelector: {}}]}
+    asserts:
+      - equal:
+          path: spec.ingress
+          value:
+            - {ports: [{port: http, protocol: TCP}], from: [{podSelector: {}}]}
+            - {ports: [{port: metrics, protocol: TCP}], from: [{namespaceSelector: {}}]}

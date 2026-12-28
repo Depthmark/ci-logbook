@@ -48,7 +48,7 @@ EOF
 
 deploy() {
     # Nothing answers on that API address, so no test calls GitHub.
-    helm upgrade --install ci-logbook ./ci-logbook -n "$ns" --wait --timeout 120s \
+    helm upgrade --install ci-logbook ./ci-logbook -n "$ns" --wait --timeout "${timeout:-120s}" \
         -f ci-logbook/ci/app-key-values.yaml \
         --set image.registry= --set image.repository="${image%:*}" --set-string image.tag="${image##*:}" \
         --set image.pullPolicy=Never --set config.github.api_url=https://127.0.0.1:9 --set config.server.log_level=debug "$@" >/dev/null || fail "the chart did not install"
@@ -95,6 +95,12 @@ expect "job signed with the next secret, before the rotation" "$(post "$tmp/next
 helm test ci-logbook -n "$ns" >/dev/null || fail "helm test"
 echo "ok   helm test"
 
+step "metrics have a port of their own"
+address="$(kubectl -n "$ns" get pod "$first" -o jsonpath='{.status.podIP}')"
+kubectl -n client exec client -- curl -s "http://$address:9090/metrics" | grep -q '^logbook_jobs{stage="scan_waiting"} 0$' || fail "the pod does not serve its metrics"
+echo "ok   the pod serves them on 9090"
+expect "GET /metrics where webhooks come in" "$(kubectl -n client exec client -- curl -s -o /dev/null -w '%{http_code}' "${url%/webhook}/metrics")" 404
+
 step "a new policy restarts the pod"
 deploy --set 'policy.rules[0].name=renamed'
 second="$(pod)"
@@ -129,6 +135,106 @@ refused="$(grep -vc '^200$' "$tmp/codes" || true)"
 echo "ok   $total deliveries sent during the rollout, all answered 200"
 expect "signed with the current secret" "$(post "$tmp/current" workflow_job "$job")" 202
 expect "signed with the next secret" "$(post "$tmp/next" workflow_job "$job")" 202
+
+step "each scanner finds a fake token, and one that breaks costs nothing"
+# In place of GitHub: a token for the installation, the run, and one log.
+github="github.client.svc"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$github" -addext "subjectAltName=DNS:$github" \
+    -keyout "$tmp/tls.key" -out "$tmp/tls.crt" 2>/dev/null
+# No one was ever issued these. Their last 6 characters are the checksum
+# GitHub's tokens have, which some scanners check.
+python3 - "$tmp/log" "$tmp/secrets" <<'EOF'
+import base64, random, string, sys, zlib
+digits = string.digits + string.ascii_uppercase + string.ascii_lowercase
+def token(seed):
+    body = "".join(random.Random(seed).choices(string.ascii_letters + string.digits, k=30))
+    crc, end = zlib.crc32(body.encode()), ""
+    while crc:
+        crc, d = divmod(crc, 62)
+        end = digits[d] + end
+    return "ghp_" + body + end.rjust(6, "0")
+plain, hidden = token(1), token(2)
+twice = base64.b64encode(base64.b64encode(hidden.encode())).decode()
+at = "2026-12-26T13:00:00.0000000Z "
+open(sys.argv[1], "w").write("".join(at + l + "\n" for l in ("hello", "make build", "GH_TOKEN=" + plain, "ok", twice, "bye")))
+open(sys.argv[2], "w").write("\n".join((plain, hidden, twice)) + "\n")
+EOF
+cat > "$tmp/nginx.conf" <<'EOF'
+pid /tmp/nginx.pid;
+events {}
+http {
+    default_type application/json;
+    client_body_temp_path /tmp/b; proxy_temp_path /tmp/p; fastcgi_temp_path /tmp/f; uwsgi_temp_path /tmp/u; scgi_temp_path /tmp/s;
+    server {
+        listen 8443 ssl;
+        ssl_certificate /etc/github/tls.crt;
+        ssl_certificate_key /etc/github/tls.key;
+        location ~ /access_tokens$ { return 201 '{"token":"ghs_fake","expires_at":"2099-01-01T00:00:00Z","permissions":{"actions":"read","metadata":"read"},"repository_selection":"selected","repositories":[{"id":186853002,"name":"octo-repo"}]}'; }
+        location ~ /actions/runs/(\d+)$ { return 200 '{"id":$1,"created_at":"2026-12-25T00:00:00Z"}'; }
+        location ~ /actions/jobs/\d+/logs$ { return 302 https://github.client.svc:8443/log; }
+        location = /log { alias /etc/github/log; }
+    }
+}
+EOF
+kubectl -n client create secret generic github --from-file="$tmp/tls.crt" --from-file="$tmp/tls.key" --from-file="$tmp/log" --from-file="$tmp/nginx.conf"
+kubectl -n client apply -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata: {name: github, labels: {app: github}}
+spec:
+  containers:
+    - name: nginx
+      image: nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6
+      args: [nginx, -c, /etc/github/nginx.conf, -g, daemon off;]
+      volumeMounts: [{name: github, mountPath: /etc/github, readOnly: true}]
+  volumes: [{name: github, secret: {secretName: github}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: github}
+spec: {selector: {app: github}, ports: [{port: 8443}]}
+EOF
+kubectl -n client wait --for=condition=Ready pod/github --timeout=120s >/dev/null || fail "the pod in place of GitHub did not start"
+kubectl -n "$ns" create configmap github-ca --from-file=ca.crt="$tmp/tls.crt"
+
+# scan JOB_ID [helm argument...]: installs these scanners, sends the job, and
+# leaves logbook's lines about it in $tmp/lines.
+scan() {
+    local id="$1" old new; shift
+    old="$(pod)"
+    timeout=400s deploy --set config.github.api_url="https://$github:8443" \
+        --set-json 'networkPolicy.extraEgress=[{"ports":[{"port":8443,"protocol":"TCP"}]}]' "$@"
+    # The chart has no value for a private CA. Helm keeps this at the next upgrade.
+    kubectl -n "$ns" patch deploy ci-logbook -p '{"spec":{"template":{"spec":{"volumes":[{"name":"ca","configMap":{"name":"github-ca"}}],"containers":[{"name":"logbook","env":[{"name":"SSL_CERT_FILE","value":"/etc/github-ca/ca.crt"}],"volumeMounts":[{"name":"ca","mountPath":"/etc/github-ca"}]}]}}}}' >/dev/null
+    kubectl -n "$ns" rollout status deploy/ci-logbook --timeout=400s >/dev/null || fail "the scanners did not start"
+    kubectl -n "$ns" wait --for=delete pod/"$old" --timeout=60s >/dev/null 2>&1 || true
+    for _ in $(seq 60); do new="$(kubectl -n "$ns" get pods -o name | wc -l)"; [ "$new" -eq 1 ] && break; sleep 1; done
+    expect "job $id" "$(post "$tmp/current" workflow_job "${job/30004/$id}")" 202
+    for _ in $(seq 90); do
+        kubectl -n "$ns" logs deploy/ci-logbook -c logbook | grep "\"job_id\":$id" > "$tmp/lines" || true
+        grep -q '"msg":"job finished"' "$tmp/lines" && return
+        sleep 1
+    done
+    fail "job $id did not finish"
+}
+# found: "scanner:line" of every finding, sorted.
+found() { grep '"msg":"secret found in a job log"' "$tmp/lines" | python3 -c 'import json,sys; print(*sorted({"%s:%s" % (f["scanner"], f["line"]) for f in json.load(sys.stdin)["findings"]}))'; }
+
+scan 40001 -f ci-logbook/ci/scanners-values.yaml
+expect "found" "$(found)" "betterleaks:3 betterleaks:5 gitleaks:3 gitleaks:5 kingfisher:3 kingfisher:5 trufflehog:3 trufflehog:5"
+expect "the broken scanner" "$(grep '"msg":"log not scanned"' "$tmp/lines" | grep -c '"scanner":"broken".*"status":"failed"')" 1
+grep -q '"msg":"log stored"' "$tmp/lines" || fail "the log was not stored"
+expect "restarts" "$(kubectl -n "$ns" get pod "$(pod)" -o jsonpath='{.status.initContainerStatuses[*].restartCount} {.status.containerStatuses[*].restartCount}')" "0 0 0 0 0 0"
+kubectl -n "$ns" logs deploy/ci-logbook --all-containers --tail=-1 > "$tmp/all"
+expect "tokens in the logs of every container" "$(grep -cFf "$tmp/secrets" "$tmp/all" || true)" 0
+expect "what logbook left for the scanners" "$(kubectl -n "$ns" exec deploy/ci-logbook -c betterleaks -- ls /spool /results | grep -c '\.' || true)" 0
+expect "the scanner's rights on the logs" "$(kubectl -n "$ns" exec deploy/ci-logbook -c betterleaks -- sh -c 'touch /spool/x 2>/dev/null || echo none')" none
+
+step "another scanner takes over with a change of values"
+scan 40002 --set-json 'scanners=[{"template":"gitleaks"}]'
+expect "found" "$(found)" "gitleaks:3 gitleaks:5"
+grep '"msg":"log scanned"' "$tmp/lines" | grep '"scanner":"gitleaks"' | grep -q '"version":"8.30.1","image":"ghcr.io/gitleaks/gitleaks@sha256:' || fail "the line does not name the scanner, its version and its digest"
+echo "ok   the line names the scanner, its version and its digest"
 
 step "the volume is read as the README says, and outlives the chart"
 key=ops/v1/github.com/1/2/2026/12/run-3.1/job-4/log.raw.gz

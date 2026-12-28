@@ -36,7 +36,7 @@ func TestLoad_TokenSources(t *testing.T) {
 		},
 		{
 			name: "github-sts",
-			file: withStorage + "github:\n  api_url: https://ghes.example.com/api/v3\ntoken:\n  source: sts\n  sts:\n    url: https://sts.example.com\n    identity: capture\n    app: logbook\n    token_file: /t\n",
+			file: withStorage + "github:\n  api_url: https://ghes.example.com/api/v3\ntoken:\n  source: sts\n  sts:\n    url: https://sts.example.com\n    identity: capture\n    app: logbook\n    token_dir: /t\n",
 			want: func(s *Settings) bool {
 				return s.Token.STS.App == "logbook" && s.GitHub.APIURL == "https://ghes.example.com/api/v3"
 			},
@@ -72,9 +72,9 @@ func TestLoad_TokenRejected(t *testing.T) {
 		{name: "App with both keys", file: withStorage + "token:\n  source: app\n  app:\n    id: 1\n    private_key_file: /k\n    key_vault:\n      key_id: https://v.vault.azure.net/keys/app\n", want: "set token.app.private_key_file or token.app.key_vault.key_id, not both"},
 		{name: "App with a negative ID", file: withStorage + "token:\n  source: app\n  app:\n    id: -1\n    private_key_file: /k\n", want: "token.app.id must be positive"},
 		{name: "unknown App key", file: withStorage + "token:\n  source: app\n  app:\n    id: 1\n    pem: /k\n", want: "field pem not found"},
-		{name: "github-sts without a URL", file: withStorage + "token:\n  source: sts\n  sts:\n    identity: c\n    token_file: /t\n", want: "token.sts.url is required"},
-		{name: "github-sts without an identity", file: withStorage + "token:\n  source: sts\n  sts:\n    url: https://s\n    token_file: /t\n", want: "token.sts.identity is required"},
-		{name: "github-sts without a token file", file: withStorage + "token:\n  source: sts\n  sts:\n    url: https://s\n    identity: c\n", want: "token.sts.token_file is required"},
+		{name: "github-sts without a URL", file: withStorage + "token:\n  source: sts\n  sts:\n    identity: c\n    token_dir: /t\n", want: "token.sts.url is required"},
+		{name: "github-sts without an identity", file: withStorage + "token:\n  source: sts\n  sts:\n    url: https://s\n    token_dir: /t\n", want: "token.sts.identity is required"},
+		{name: "github-sts without a token folder", file: withStorage + "token:\n  source: sts\n  sts:\n    url: https://s\n    identity: c\n", want: "token.sts.token_dir is required"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

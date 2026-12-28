@@ -19,6 +19,12 @@ spec:
       from:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+    {{- with .Values.networkPolicy.metricsFrom }}
+    - ports:
+        - {port: metrics, protocol: TCP}
+      from:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
   egress:
     - ports:
         - {port: 53, protocol: UDP}
